@@ -16,6 +16,7 @@ import com.assistant.support.FakeLlmClient;
 import com.assistant.support.TestPdfs;
 import com.assistant.tenant.AssistantService;
 import com.assistant.tenant.OrganizationRepository;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -45,7 +46,8 @@ import org.springframework.test.web.servlet.ResultActions;
 
 /**
  * The question pipeline through {@code POST /api/ask}: real PDF upload, chunking and
- * tenant-scoped retrieval, with the offline fakes standing in for Titan and Claude.
+ * tenant-scoped retrieval, the real rule engine, and the offline fakes standing in for
+ * Titan and Claude. Checks the response and the audit trail (qa_log, usage_events).
  * Data is committed (the upload path commits) and removed after each test.
  */
 @SpringBootTest
@@ -67,16 +69,21 @@ class AskPipelineIntegrationTest {
     @Autowired private AssistantService assistantService;
     @Autowired private OrganizationRepository organizations;
     @Autowired private FakeLlmClient fakeLlm;
+    @Autowired private QaLogRepository qaLogs;
+    @Autowired private UsageEventRepository usageEvents;
 
     private final List<UUID> createdOrgs = new ArrayList<>();
+    private AuthResponse acme;
+    private UUID acmeId;
     private String acmeToken;
 
     @BeforeEach
     void twoOrganizationsWithTheirOwnDocuments() throws Exception {
         fakeLlm.reset();
-        AuthResponse acme = register("Acme University");
+        acme = register("Acme University");
         AuthResponse globex = register("Globex HR");
-        acmeToken = assistantService.getForOrganization(acme.organization().id()).token();
+        acmeId = acme.organization().id();
+        acmeToken = assistantService.getForOrganization(acmeId).token();
 
         upload(acme, "Attendance_Policy.pdf", List.of(
             "Library Rules. The library opens at 8am and closes at midnight on weekdays.",
@@ -108,6 +115,72 @@ class AskPipelineIntegrationTest {
         assertThat(fakeLlm.answerCalls()).isEqualTo(1);
         assertThat(fakeLlm.lastDecomposition().questionType()).isEqualTo(QuestionType.POLICY);
         assertThat(fakeLlm.lastDecomposition().decisions()).isEmpty();
+
+        // Logged: the LLM ran, the decision step ran with nothing to do ("[]", not null).
+        QaLog row = onlyQaLogRow();
+        assertThat(json.readTree(row.getDecompositionJson()).path("questionType").asText()).isEqualTo("policy");
+        assertThat(json.readTree(row.getDecisionsJson()).isEmpty()).isTrue();
+        assertThat(row.getAnswer()).contains("75 percent");
+        assertThat(json.readTree(row.getReferencesJson()).get(0).path("page").asInt()).isEqualTo(2);
+        assertUsage(1, 1, 0);
+    }
+
+    @Test
+    void multiConditionQuestionRunsUnderstandThenRulesThenAnswerAndLogsEachHalfSeparately() throws Exception {
+        upload(acme, "Scholarship_Rules.pdf", List.of(
+            "Scholarship Rules. This document describes the scholarships funded by Acme University.",
+            "Merit Scholarship. Students in year 2 or above with a GPA of 7.5 or higher on the 10-point scale "
+                + "are eligible for the Merit Scholarship. The Merit Scholarship cannot be combined with any other "
+                + "university-funded scholarship, including the Sports Scholarship."));
+
+        String question = "I'm a 3rd year student with a GPA of 8.2 and I already have a sports scholarship. "
+            + "Am I eligible for the merit scholarship, and what are my chances?";
+        String body = ask(acmeToken, question)
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.outcome").value("ANSWERED"))
+            .andExpect(jsonPath("$.references[0].document").value("Scholarship_Rules.pdf"))
+            .andExpect(jsonPath("$.references[0].page").value(2))
+            // System 1 results, in the order the decomposition asked for them.
+            .andExpect(jsonPath("$.decisionsUsed.length()").value(3))
+            .andExpect(jsonPath("$.decisionsUsed[0].name").value("merit_eligibility"))
+            .andExpect(jsonPath("$.decisionsUsed[0].status").value("DECIDED"))
+            .andExpect(jsonPath("$.decisionsUsed[0].value").value(false))
+            .andExpect(jsonPath("$.decisionsUsed[0].rule").value("merit_eligibility.not_eligible"))
+            .andExpect(jsonPath("$.decisionsUsed[0].reason").value(Matchers.containsString("Sports Scholarship")))
+            .andExpect(jsonPath("$.decisionsUsed[1].name").value("policy_category"))
+            .andExpect(jsonPath("$.decisionsUsed[1].value").value("FINANCIAL"))
+            .andExpect(jsonPath("$.decisionsUsed[2].name").value("scholarship_strength"))
+            .andExpect(jsonPath("$.decisionsUsed[2].value").value(66))
+            .andReturn().getResponse().getContentAsString();
+        assertThat(fakeLlm.understandCalls()).isEqualTo(1);
+        assertThat(fakeLlm.answerCalls()).isEqualTo(1);
+
+        // The stored row: decomposition_json is the LLM's half, decisions_json the rule engine's.
+        QaLog row = onlyQaLogRow();
+        assertThat(row.getQuestion()).isEqualTo(question);
+        assertThat(row.getAnswer()).isEqualTo(json.readTree(body).path("answer").asText());
+
+        JsonNode decomposition = json.readTree(row.getDecompositionJson());
+        assertThat(decomposition.path("questionType").asText()).isEqualTo("multi_condition_decision");
+        assertThat(decomposition.path("facts").path("year").asInt()).isEqualTo(3);
+        assertThat(decomposition.path("facts").path("gpa").asDouble()).isEqualTo(8.2);
+        assertThat(decomposition.path("facts").path("has_sports_scholarship").asBoolean()).isTrue();
+        assertThat(decomposition.path("decisions")).extracting(JsonNode::asText)
+            .containsExactly("merit_eligibility", "policy_category", "scholarship_strength");
+        assertThat(row.getDecompositionJson()).doesNotContain("DECIDED", "not_eligible", "FINANCIAL");
+
+        JsonNode decisions = json.readTree(row.getDecisionsJson());
+        assertThat(decisions).hasSize(3);
+        assertThat(decisions).extracting(d -> d.path("rule").asText()).containsExactly(
+            "merit_eligibility.not_eligible", "policy_category.financial", "scholarship_strength.score");
+        assertThat(decisions.get(0).path("value").asBoolean()).isFalse();
+        assertThat(decisions.get(0).path("factsUsed").path("hasSportsScholarship").asBoolean()).isTrue();
+        assertThat(decisions.get(2).path("value").asInt()).isEqualTo(66);
+        assertThat(row.getDecisionsJson()).doesNotContain("intent", "questionType");
+
+        assertThat(json.readTree(row.getReferencesJson()).get(0).path("document").asText())
+            .isEqualTo("Scholarship_Rules.pdf");
+        assertUsage(1, 1, 0);
     }
 
     @Test
@@ -121,6 +194,13 @@ class AskPipelineIntegrationTest {
 
         assertThat(fakeLlm.understandCalls()).isZero();
         assertThat(fakeLlm.answerCalls()).isZero();
+
+        // Logged as unable to answer; null columns = those stages never ran.
+        QaLog row = onlyQaLogRow();
+        assertThat(row.getDecompositionJson()).isNull();
+        assertThat(row.getDecisionsJson()).isNull();
+        assertThat(row.getAnswer()).contains("couldn't find the answer").contains("Acme University");
+        assertUsage(1, 0, 1);
     }
 
     @Test
@@ -136,9 +216,44 @@ class AskPipelineIntegrationTest {
             .andExpect(status().isServiceUnavailable())
             .andExpect(jsonPath("$.error").value("LLM_UNAVAILABLE"))
             .andExpect(jsonPath("$.message").value("The assistant is temporarily unavailable. Please try again in a moment."));
+
+        // Both count as asked but not answered; the failed one has no answer in its row.
+        assertUsage(2, 0, 2);
+        List<QaLog> rows = qaLogs.findTop20ByOrganizationIdOrderByCreatedAtDesc(acmeId);
+        assertThat(rows).extracting(QaLog::getAnswer).containsOnlyOnce((String) null);
+        assertThat(rows).filteredOn(r -> r.getAnswer() != null).singleElement()
+            .satisfies(r -> assertThat(r.getDecisionsJson()).isEqualTo("[]"));
+    }
+
+    @Test
+    void rejectedRequestsAreNotCountedAsQuestions() throws Exception {
+        ask(acmeToken, "   ")
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.error").value("EMPTY_QUESTION"));
+        ask("not-a-real-token", "What is the attendance policy?")
+            .andExpect(status().isUnauthorized());
+
+        assertUsage(0, 0, 0);
+        assertThat(qaLogs.findTop20ByOrganizationIdOrderByCreatedAtDesc(acmeId)).isEmpty();
+        assertThat(fakeLlm.understandCalls()).isZero();
     }
 
     // ---------------------------------------------------------------- helpers
+
+    private QaLog onlyQaLogRow() {
+        List<QaLog> rows = qaLogs.findTop20ByOrganizationIdOrderByCreatedAtDesc(acmeId);
+        assertThat(rows).hasSize(1);
+        return rows.get(0);
+    }
+
+    private void assertUsage(long asked, long answered, long unable) {
+        assertThat(usageEvents.countByOrganizationIdAndEventType(acmeId, UsageEventType.QUESTION_ASKED))
+            .as("QUESTION_ASKED").isEqualTo(asked);
+        assertThat(usageEvents.countByOrganizationIdAndEventType(acmeId, UsageEventType.ANSWERED))
+            .as("ANSWERED").isEqualTo(answered);
+        assertThat(usageEvents.countByOrganizationIdAndEventType(acmeId, UsageEventType.UNABLE_TO_ANSWER))
+            .as("UNABLE_TO_ANSWER").isEqualTo(unable);
+    }
 
     private AuthResponse register(String name) {
         AuthResponse response = authService.register(new RegisterRequest(

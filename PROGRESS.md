@@ -155,7 +155,34 @@ acceptance check passes. Notes under each phase record how acceptance was verifi
     - Rule tests against facts: `MeritScholarshipEligibilityRuleTest` (3: exact thresholds,
       sports-scholarship conflict, missing / 4-point-scale GPA), `PolicyCategoryRuleTest` (2),
       `ScholarshipStrengthScoreRuleTest` (2). Full suite 46/46
-- [ ] Phase 8 — End-to-end pipeline & `/api/ask`
+- [x] **Phase 8 — End-to-end pipeline & `/api/ask`**
+  - `AskPipelineService.process`: token → org (401) → question check (400) → tenant-scoped
+    retrieval → LLM #1 understand → `DecisionOrchestrator.run` (System 1, skipped when no
+    decisions named) → LLM #2 grounded answer → cited references → audit → `{answer, outcome,
+    references, decisionsUsed}`. Not one transaction: no DB connection held across Bedrock calls
+  - `AskAuditService`: `QUESTION_ASKED` per valid question, then one `qa_log` row +
+    `ANSWERED`/`UNABLE_TO_ANSWER` in a short transaction; `decomposition_json` (LLM output) and
+    `decisions_json` (rule-engine output) stored separately, NULL = stage never ran, `[]` = ran
+    with nothing to do. Stage failures are still logged (answer NULL, `UNABLE_TO_ANSWER`) and
+    rethrown to `GlobalExceptionHandler`; audit write failures are logged, never shown to visitors
+  - Acceptance (scratch Postgres in the dev container, offline Titan/Claude fakes, real rules):
+    - `AskPipelineIntegrationTest` (5): the scholarship multi-condition question ("3rd year, GPA
+      8.2, already have a sports scholarship — eligible for the merit scholarship, and what are
+      my chances?") against an uploaded `Scholarship_Rules.pdf` → `ANSWERED`, reference page 2,
+      `decisionsUsed` = `merit_eligibility=false` (rule `merit_eligibility.not_eligible`),
+      `policy_category=FINANCIAL`, `scholarship_strength=66`; its `qa_log` row has
+      `decomposition_json` = `multi_condition_decision` + facts (year 3, gpa 8.2,
+      has_sports_scholarship) + requested decision names, and `decisions_json` = the three rule
+      results with fired rule names and facts used, neither containing the other's content;
+      usage 1 asked / 1 answered. Direct-info question logs `decisions_json = []`; not-found logs
+      NULL decomposition/decisions + `UNABLE_TO_ANSWER`; LLM outage → 503 and a row with NULL
+      answer; empty question / bad token → no usage events. Full suite 48/48
+    - Manual run (`spring-boot:test-run`, real HTTP): sample `Scholarship_Rules.pdf` uploaded →
+      the same question returns the three decisions; `psql` on `qa_log` shows the two JSON
+      columns side by side; usage 2 asked / 1 answered / 1 unable after an off-topic question
+    - To verify on your side with real Bedrock: ask the same question through the widget, then
+      run the `qa_log` query in the README to see Claude's decomposition next to the rule
+      results
 - [ ] Phase 9 — Frontend
 - [ ] Phase 10 — Error handling
 - [ ] Phase 11 — Multi-tenant isolation tests

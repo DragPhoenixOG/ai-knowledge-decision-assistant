@@ -2,6 +2,7 @@ package com.assistant.pipeline;
 
 import com.assistant.common.ApiException;
 import com.assistant.config.AppProperties;
+import com.assistant.decision.DecisionOrchestrator;
 import com.assistant.decision.DecisionResult;
 import com.assistant.knowledgebase.RetrievalResult;
 import com.assistant.knowledgebase.RetrievalService;
@@ -10,31 +11,53 @@ import com.assistant.llm.Decomposition;
 import com.assistant.llm.LlmClient;
 import com.assistant.pipeline.AskDtos.AskResponse;
 import com.assistant.pipeline.AskDtos.Outcome;
+import com.assistant.pipeline.AskDtos.Reference;
 import com.assistant.tenant.AssistantService;
 import com.assistant.tenant.ResolvedAssistant;
 import java.util.List;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 /**
- * Answers a visitor's question for the organization behind an assistant token.
+ * Answers a visitor's question for the organization behind an assistant token:
  *
- * <p>Current state: token → organization, validation, tenant-scoped retrieval, LLM call #1
- * (decomposition) and LLM call #2 (grounded answer) are real. The System 1 decision step
- * between the two LLM calls is added in Phase 7, logging in Phase 8.
+ * <ol>
+ *   <li>token → organization (401 if unknown)</li>
+ *   <li>reject an empty or oversized question (400)</li>
+ *   <li>hybrid retrieval over this organization's chunks only</li>
+ *   <li>LLM call #1: decomposition (question type, facts, decisions needed)</li>
+ *   <li>System 1: the rule engine runs the requested decisions, in parallel; none for most
+ *       direct-information questions</li>
+ *   <li>LLM call #2: the answer, grounded in the chunks and the decision results</li>
+ *   <li>references: the retrieved pages the answer cites</li>
+ *   <li>audit: {@code qa_log} and {@code usage_events}</li>
+ *   <li>response: answer, references, decisionsUsed</li>
+ * </ol>
+ *
+ * <p>Not transactional: no database connection is held across the Bedrock calls. A failure
+ * in any stage is still logged as UNABLE_TO_ANSWER and then rethrown for
+ * {@code GlobalExceptionHandler} to turn into a clean JSON error.
  */
 @Service
 public class AskPipelineService {
 
+    private static final Logger log = LoggerFactory.getLogger(AskPipelineService.class);
+
     private final AssistantService assistantService;
     private final RetrievalService retrievalService;
     private final LlmClient llm;
+    private final DecisionOrchestrator decisionOrchestrator;
+    private final AskAuditService audit;
     private final int maxQuestionLength;
 
     public AskPipelineService(AssistantService assistantService, RetrievalService retrievalService, LlmClient llm,
-                              AppProperties props) {
+                              DecisionOrchestrator decisionOrchestrator, AskAuditService audit, AppProperties props) {
         this.assistantService = assistantService;
         this.retrievalService = retrievalService;
         this.llm = llm;
+        this.decisionOrchestrator = decisionOrchestrator;
+        this.audit = audit;
         this.maxQuestionLength = props.ask().maxQuestionLength();
     }
 
@@ -42,31 +65,81 @@ public class AskPipelineService {
         // 1. Organization identification: the token is checked against the database on every call.
         ResolvedAssistant assistant = assistantService.resolveOrThrow(assistantToken);
 
-        // 2. Reject empty or oversized questions.
+        // 2. Reject empty or oversized questions (not counted as asked).
         String trimmed = validate(question);
+        audit.questionAsked(assistant.organizationId());
 
-        // 3. Retrieval over this organization's chunks only. Nothing relevant: answer
-        //    "not in the knowledge base" without asking the LLM to improvise.
-        RetrievalResult retrieval = retrievalService.search(assistant.organizationId(), trimmed);
-        if (!retrieval.relevant()) {
-            return notInKnowledgeBase(assistant);
+        long start = System.nanoTime();
+        Run run = new Run(assistant, trimmed);
+        try {
+            AskResponse response = run.execute();
+            log.info("Ask for organization {}: {} in {} ms ({} decision(s), {} reference(s))",
+                assistant.organizationId(), response.outcome(), (System.nanoTime() - start) / 1_000_000,
+                response.decisionsUsed().size(), response.references().size());
+            return response;
+        } catch (RuntimeException e) {
+            // The visitor gets a clean error from GlobalExceptionHandler; the row records
+            // how far the pipeline got (answer null = failed).
+            log.warn("Ask for organization {} failed after {} ms: {}", assistant.organizationId(),
+                (System.nanoTime() - start) / 1_000_000, e.toString());
+            audit.questionFinished(assistant, trimmed, run.decomposition, run.decisions, null, null,
+                UsageEventType.UNABLE_TO_ANSWER);
+            throw e;
         }
-        List<RetrievedChunk> chunks = retrieval.relevantChunks();
+    }
 
-        // 4. LLM call #1: classify, extract facts, name the structured decisions needed.
-        Decomposition decomposition = llm.understand(trimmed, chunks);
+    /** Steps 3-9 for one question; keeps what each stage produced for the audit row. */
+    private final class Run {
 
-        // 5. System 1 decisions: Phase 7.
-        List<DecisionResult> decisions = List.of();
+        private final ResolvedAssistant assistant;
+        private final String question;
+        private Decomposition decomposition;
+        private List<DecisionResult> decisions;
 
-        // 6. LLM call #2: grounded answer from the chunks (and decision results).
-        String answer = llm.generateAnswer(trimmed, decomposition, decisions, chunks);
-        if (LlmClient.NOT_IN_KNOWLEDGE_BASE.equals(answer)) {
-            return notInKnowledgeBase(assistant);
+        private Run(ResolvedAssistant assistant, String question) {
+            this.assistant = assistant;
+            this.question = question;
         }
 
-        // 7. References: the retrieved pages the answer actually cites.
-        return new AskResponse(answer, Outcome.ANSWERED, Citations.referencesFor(answer, chunks), decisions);
+        private AskResponse execute() {
+            // 3. Retrieval over this organization's chunks only. Nothing relevant: answer
+            //    "not in the knowledge base" without asking the LLM to improvise.
+            RetrievalResult retrieval = retrievalService.search(assistant.organizationId(), question);
+            if (!retrieval.relevant()) {
+                return notInKnowledgeBase();
+            }
+            List<RetrievedChunk> chunks = retrieval.relevantChunks();
+
+            // 4. LLM call #1: classify, extract facts, name the structured decisions needed.
+            decomposition = llm.understand(question, chunks);
+
+            // 5. System 1: deterministic rules decide; empty when no decision was requested.
+            decisions = decisionOrchestrator.run(decomposition);
+
+            // 6. LLM call #2: grounded answer from the chunks and the decision results.
+            String answer = llm.generateAnswer(question, decomposition, decisions, chunks);
+            if (LlmClient.NOT_IN_KNOWLEDGE_BASE.equals(answer)) {
+                return notInKnowledgeBase();
+            }
+
+            // 7. References: the retrieved pages the answer actually cites.
+            List<Reference> references = Citations.referencesFor(answer, chunks);
+
+            // 8. Audit, then 9. respond.
+            audit.questionFinished(assistant, question, decomposition, decisions, answer, references,
+                UsageEventType.ANSWERED);
+            return new AskResponse(answer, Outcome.ANSWERED, references, decisions);
+        }
+
+        private AskResponse notInKnowledgeBase() {
+            String name = assistant.organizationName();
+            String message = "I couldn't find the answer to that in " + name + "'s documents. "
+                + "Try rephrasing your question, or contact " + name + " directly.";
+            audit.questionFinished(assistant, question, decomposition, decisions, message, List.of(),
+                UsageEventType.UNABLE_TO_ANSWER);
+            // Decisions are not returned: without a grounded answer they would be unexplained.
+            return new AskResponse(message, Outcome.NOT_IN_KNOWLEDGE_BASE, List.of(), List.of());
+        }
     }
 
     private String validate(String question) {
@@ -79,12 +152,5 @@ public class AskPipelineService {
                 "Questions can be at most " + maxQuestionLength + " characters.");
         }
         return trimmed;
-    }
-
-    private static AskResponse notInKnowledgeBase(ResolvedAssistant assistant) {
-        return new AskResponse(
-            "I couldn't find the answer to that in " + assistant.organizationName() + "'s documents. "
-                + "Try rephrasing your question, or contact " + assistant.organizationName() + " directly.",
-            Outcome.NOT_IN_KNOWLEDGE_BASE, List.of(), List.of());
     }
 }

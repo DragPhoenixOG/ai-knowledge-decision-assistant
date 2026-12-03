@@ -126,7 +126,7 @@ Each question is answered from the asking organization's chunks only, found by *
 
 The top 5 chunks by hybrid score go to the LLM. If the best one scores below **0.20**, the
 question is treated as not covered by the knowledge base, and the LLM isn't asked to answer
-(the LLM can still decline in Phase 8 when the chunks don't actually contain the answer).
+(the LLM can still decline when the chunks don't actually contain the answer).
 
 The organization filter is inside the SQL (`chunks.organization_id` **and**
 `documents.organization_id` = the org resolved from the assistant token or JWT), so another
@@ -190,6 +190,53 @@ with its own `Facts`. A rule that throws or hangs (2 s timeout) becomes an `ERRO
 that decision alone. The scholarship example (year 3, GPA 8.2, holds a sports scholarship) gives
 `merit_eligibility = false`, `policy_category = FINANCIAL`, `scholarship_strength = 66` in about
 0.6 ms once warm.
+
+### The `/api/ask` pipeline
+
+`AskPipelineService.process(token, question)` runs these steps for every visitor question:
+
+1. **Token → organization**, looked up in `assistants` on every call (unknown or rotated → 401).
+2. **Validate** the question (empty → 400 `EMPTY_QUESTION`, over 1,000 characters → 400).
+3. **Retrieve** the organization's top chunks (hybrid search). Nothing relevant → the "not in
+   the knowledge base" answer, without calling the LLM.
+4. **LLM call #1** (understand): question type, the visitor's facts, the decisions needed.
+5. **System 1**: the rule engine runs the named decisions in parallel. Most direct-information
+   questions name none and skip this step.
+6. **LLM call #2** (answer): grounded in the chunks and the decision results.
+7. **References**: the retrieved pages the answer cites.
+8. **Audit**: one `qa_log` row and the `usage_events` (below).
+9. **Respond**: `{answer, outcome, references, decisionsUsed}`.
+
+```json
+{
+  "answer": "No — the Merit Scholarship can't be combined with … (Scholarship_Rules.pdf — Page 1)",
+  "outcome": "ANSWERED",
+  "references": [{ "document": "Scholarship_Rules.pdf", "page": 1 }],
+  "decisionsUsed": [
+    { "name": "merit_eligibility", "type": "BOOLEAN", "status": "DECIDED", "value": false,
+      "rule": "merit_eligibility.not_eligible", "reason": "Not eligible: already holds the Sports Scholarship, …",
+      "factsUsed": { "year": 3, "gpa": 8.2, "hasSportsScholarship": true }, "missingFacts": [] },
+    { "name": "policy_category", "value": "FINANCIAL", "rule": "policy_category.financial", "…": "…" },
+    { "name": "scholarship_strength", "value": 66, "rule": "scholarship_strength.score", "…": "…" }
+  ]
+}
+```
+
+**Audit trail.** Each `qa_log` row keeps the two halves of the pipeline in separate columns:
+`decomposition_json` is what LLM call #1 produced (`questionType`, `intent`, `facts`, the
+`decisions` it asked for) and `decisions_json` is what the rule engine produced (one result per
+decision, with the rule that fired). A `NULL` column means that stage never ran; `[]` means it
+ran with nothing to do. `usage_events` gets `QUESTION_ASKED` for every valid question, then
+`ANSWERED` or `UNABLE_TO_ANSWER`, so asked = answered + unable. To see the last question:
+
+```sql
+SELECT question, jsonb_pretty(decomposition_json), jsonb_pretty(decisions_json), answer, references_json
+FROM qa_log ORDER BY created_at DESC LIMIT 1;
+```
+
+The pipeline isn't one database transaction: the audit rows are written in their own short
+transactions, so no pooled connection sits idle for the seconds Bedrock takes to answer. If a stage fails, the row and an `UNABLE_TO_ANSWER` event are still written (with
+`answer` NULL), and the visitor gets the clean JSON error for that failure.
 
 ### Assistant and embed widget (so far)
 
@@ -287,8 +334,7 @@ Choices made where the spec left room; consolidated in Phase 13.
   so probing reveals nothing. Tokens are looked up on every request, with no caching, which is
   what makes rotation immediate.
 - **`/api/ask` responses carry an `outcome`** (`ANSWERED` or `NOT_IN_KNOWLEDGE_BASE`) so the
-  widget can style "not found" as a neutral answer rather than an error. Until Phase 8 the endpoint
-  validates the token and question for real but returns a fixed connection message.
+  widget can style "not found" as a neutral answer rather than an error.
 - **Questions are limited to 1,000 characters** (`QUESTION_TOO_LONG`).
 - **Hybrid retrieval weights: 0.7 vector / 0.3 keyword.** Vectors carry meaning (paraphrases,
   synonyms); keywords rescue exact terms embeddings blur, such as policy names, codes and
@@ -331,6 +377,16 @@ Choices made where the spec left room; consolidated in Phase 13.
 - **The decision rules encode the sample university's policy** (thresholds mirror
   `Scholarship_Rules.pdf` in the test data) and apply to every organization. A production
   version would store rule parameters per organization.
+- **Rejected requests aren't counted as questions.** A bad token (401) or an empty question
+  (400) writes no `usage_events`; every valid question writes `QUESTION_ASKED` plus exactly one
+  of `ANSWERED` / `UNABLE_TO_ANSWER`.
+- **`UNABLE_TO_ANSWER` includes failures**, not just "not in the knowledge base": the visitor
+  wasn't answered either way. `qa_log` tells them apart (`answer` is NULL for a failure).
+- **Audit writes are best-effort.** If writing `qa_log` or `usage_events` fails, the error is
+  logged and the visitor still gets the answer that was already produced.
+- **A "not in the knowledge base" response returns no decisions**, even if the rule engine ran
+  before the model declined: a decision with no grounded answer around it would read as an
+  unexplained verdict. They're still in that question's `qa_log` row.
 - **Use Neon's direct endpoint, not the `-pooler` one**, in `DATABASE_URL`: Flyway's migration
   lock doesn't work reliably through PgBouncer in transaction mode.
 - **Enabling pgvector needs an owner-level role.** Neon's default `neondb_owner` role can run
