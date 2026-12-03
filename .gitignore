@@ -17,6 +17,7 @@ hs_err_pid*
 node_modules/
 dist/
 dist-ssr/
+*.tsbuildinfo
 .vite/
 npm-debug.log*
 yarn-debug.log*
