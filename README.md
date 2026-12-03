@@ -14,14 +14,25 @@ Every answer combines two kinds of AI, kept deliberately separate:
 > Status: work in progress — see [`PROGRESS.md`](PROGRESS.md). Full setup, architecture, and
 > security documentation will be written in Phase 13.
 
-## Quick start (so far)
+## Setup (so far)
 
-```bash
-cp .env.example .env        # then edit values
-docker compose up -d postgres
-```
+The database is a remote **Neon** Postgres instance, so there is no local database to install
+and no Docker.
+
+1. Copy the environment template and fill in your values:
+
+   ```bash
+   cp .env.example .env
+   ```
+
+2. Enable pgvector once on your Neon database (the Phase 1 Flyway migration also does this
+   automatically). In the Neon console, open **SQL Editor** and run:
+
+   ```sql
+   CREATE EXTENSION IF NOT EXISTS vector;
+   ```
 
 ## Stack
 
-Java 21 · Spring Boot 3 · PostgreSQL 16 + pgvector · Apache PDFBox · Amazon Bedrock
+Java 21 · Spring Boot 3 · Neon (PostgreSQL + pgvector) · Apache PDFBox · Amazon Bedrock
 (Titan Text Embeddings v2, Claude) · Easy Rules · React + Vite

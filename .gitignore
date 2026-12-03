@@ -1,4 +1,5 @@
 # --- Environment / secrets ---
+# CRITICAL: .env holds the Neon connection details and AWS keys. Never commit it.
 .env
 .env.*
 !.env.example
@@ -38,6 +39,6 @@ pnpm-debug.log*
 Thumbs.db
 
 # --- App runtime data ---
-# Uploaded PDFs are stored on local disk per org (S3 in production)
+# Uploaded PDFs are stored on local disk under a per-org folder (S3 in production)
 storage/
 backend/storage/

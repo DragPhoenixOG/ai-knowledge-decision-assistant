@@ -3,13 +3,18 @@
 Phases are worked strictly in order; each one is committed and pushed only after its
 acceptance check passes. Notes under each phase record how acceptance was verified.
 
-- [x] **Phase 0 — Scaffolding**
-  - git repo, `.gitignore`, `README.md` stub, this file
-  - `docker-compose.yml` with `postgres` (`pgvector/pgvector:pg16`, port 5432, named volume `pgdata`,
-    healthcheck, credentials from `.env`)
-  - `.env.example` with all required placeholders
-  - Acceptance: `docker compose up -d postgres` → container reports `healthy`;
-    `CREATE EXTENSION IF NOT EXISTS vector;` succeeds and `pg_extension` lists `vector`.
+- [ ] **Phase 0 — Scaffolding** — files done; Neon check pending
+  - git repo, `.gitignore` (Java, Node, IDE, `.env`), `README.md` stub, this file
+  - `.env.example` with every variable documented: `DATABASE_URL`, `DATABASE_USER`,
+    `DATABASE_PASSWORD`, `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
+    `BEDROCK_EMBEDDING_MODEL_ID`, `BEDROCK_LLM_MODEL_ID`, `JWT_SECRET`, `APP_BASE_URL`
+  - No Docker / docker-compose (the earlier Docker scaffolding was removed when the spec moved
+    to Neon)
+  - Acceptance:
+    - [x] `.env.example` complete and documented
+    - [x] `.env` gitignored (verified with `git check-ignore .env`)
+    - [ ] `CREATE EXTENSION IF NOT EXISTS vector;` succeeds against the Neon database
+      (run by the owner, who holds the connection string)
 - [ ] Phase 1 — Backend foundation & schema
 - [ ] Phase 2 — Organization auth & dashboard skeleton
 - [ ] Phase 3 — Knowledge base upload & processing
