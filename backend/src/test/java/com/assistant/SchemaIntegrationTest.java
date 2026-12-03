@@ -9,6 +9,7 @@ import com.assistant.knowledgebase.Document;
 import com.assistant.knowledgebase.DocumentRepository;
 import com.assistant.pipeline.QaLog;
 import com.assistant.pipeline.QaLogRepository;
+import com.assistant.pipeline.QaOutcome;
 import com.assistant.pipeline.UsageEvent;
 import com.assistant.pipeline.UsageEventRepository;
 import com.assistant.pipeline.UsageEventType;
@@ -64,7 +65,7 @@ class SchemaIntegrationTest {
         usageEvents.saveAndFlush(new UsageEvent(org.getId(), UsageEventType.QUESTION_ASKED));
         QaLog log = qaLogs.saveAndFlush(new QaLog(org.getId(), assistant.getId(), "Am I eligible?",
             "{\"questionType\":\"multi-condition-decision\"}", "[{\"name\":\"merit_eligibility\"}]",
-            "Yes.", "[{\"document\":\"Scholarship_Rules.pdf\",\"page\":2}]"));
+            "Yes.", "[{\"document\":\"Scholarship_Rules.pdf\",\"page\":2}]", QaOutcome.ANSWERED));
 
         chunks.flush();
         Chunk reloaded = chunks.findById(chunk.getId()).orElseThrow();

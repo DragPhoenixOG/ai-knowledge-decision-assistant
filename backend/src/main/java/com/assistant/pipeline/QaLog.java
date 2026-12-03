@@ -2,6 +2,8 @@ package com.assistant.pipeline;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
@@ -49,6 +51,10 @@ public class QaLog {
     @Column(name = "references_json")
     private String referencesJson;
 
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 30)
+    private QaOutcome outcome;
+
     @CreationTimestamp
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
@@ -57,7 +63,7 @@ public class QaLog {
     }
 
     public QaLog(UUID organizationId, UUID assistantId, String question, String decompositionJson,
-                 String decisionsJson, String answer, String referencesJson) {
+                 String decisionsJson, String answer, String referencesJson, QaOutcome outcome) {
         this.organizationId = organizationId;
         this.assistantId = assistantId;
         this.question = question;
@@ -65,6 +71,7 @@ public class QaLog {
         this.decisionsJson = decisionsJson;
         this.answer = answer;
         this.referencesJson = referencesJson;
+        this.outcome = outcome;
     }
 
     public UUID getId() { return id; }
@@ -75,5 +82,6 @@ public class QaLog {
     public String getDecisionsJson() { return decisionsJson; }
     public String getAnswer() { return answer; }
     public String getReferencesJson() { return referencesJson; }
+    public QaOutcome getOutcome() { return outcome; }
     public Instant getCreatedAt() { return createdAt; }
 }

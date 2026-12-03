@@ -60,19 +60,17 @@ public class AskAuditService {
      * @param decomposition null if LLM call #1 never ran
      * @param decisions     null if the decision step never ran
      * @param answer        the text the visitor saw; null if the pipeline failed
+     * @param outcome       also decides the usage event: ANSWERED, or UNABLE_TO_ANSWER otherwise
      */
     public void questionFinished(ResolvedAssistant assistant, String question, Decomposition decomposition,
                                  List<DecisionResult> decisions, String answer, List<Reference> references,
-                                 UsageEventType outcome) {
-        if (outcome == UsageEventType.QUESTION_ASKED) {
-            throw new IllegalArgumentException("outcome must be ANSWERED or UNABLE_TO_ANSWER");
-        }
+                                 QaOutcome outcome) {
         try {
             QaLog row = new QaLog(assistant.organizationId(), assistant.assistantId(), question,
-                toJson(decomposition), toJson(decisions), answer, toJson(references));
+                toJson(decomposition), toJson(decisions), answer, toJson(references), outcome);
             transaction.executeWithoutResult(status -> {
                 qaLogs.save(row);
-                usageEvents.save(new UsageEvent(assistant.organizationId(), outcome));
+                usageEvents.save(new UsageEvent(assistant.organizationId(), outcome.usageEvent()));
             });
         } catch (RuntimeException e) {
             log.error("Could not record the {} outcome for organization {}", outcome, assistant.organizationId(), e);

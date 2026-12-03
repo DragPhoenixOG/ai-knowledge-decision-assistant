@@ -83,7 +83,7 @@ public class AskPipelineService {
             log.warn("Ask for organization {} failed after {} ms: {}", assistant.organizationId(),
                 (System.nanoTime() - start) / 1_000_000, e.toString());
             audit.questionFinished(assistant, trimmed, run.decomposition, run.decisions, null, null,
-                UsageEventType.UNABLE_TO_ANSWER);
+                QaOutcome.FAILED);
             throw e;
         }
     }
@@ -127,7 +127,7 @@ public class AskPipelineService {
 
             // 8. Audit, then 9. respond.
             audit.questionFinished(assistant, question, decomposition, decisions, answer, references,
-                UsageEventType.ANSWERED);
+                QaOutcome.ANSWERED);
             return new AskResponse(answer, Outcome.ANSWERED, references, decisions);
         }
 
@@ -136,7 +136,7 @@ public class AskPipelineService {
             String message = "I couldn't find the answer to that in " + name + "'s documents. "
                 + "Try rephrasing your question, or contact " + name + " directly.";
             audit.questionFinished(assistant, question, decomposition, decisions, message, List.of(),
-                UsageEventType.UNABLE_TO_ANSWER);
+                QaOutcome.NOT_IN_KNOWLEDGE_BASE);
             // Decisions are not returned: without a grounded answer they would be unexplained.
             return new AskResponse(message, Outcome.NOT_IN_KNOWLEDGE_BASE, List.of(), List.of());
         }

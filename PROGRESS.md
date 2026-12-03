@@ -183,7 +183,37 @@ acceptance check passes. Notes under each phase record how acceptance was verifi
     - To verify on your side with real Bedrock: ask the same question through the widget, then
       run the `qa_log` query in the README to see Claude's decomposition next to the rule
       results
-- [ ] Phase 9 — Frontend
+- [x] **Phase 9 — Frontend**
+  - `frontend/`: React 19 + TypeScript + Vite 7 + Tailwind CSS 4 + React Router 7; no component
+    library. Pages: login, register, Knowledge Base, Assistant, Usage, public
+    `/assistant/{token}` chat page; responsive (sidebar → drawer on mobile)
+  - Knowledge Base: drag-drop / file picker, multi-file queue uploaded one at a time with upload
+    progress then a processing state, client-side checks (PDF type, size, remaining slots) before
+    the server's, list with status / pages / size / uploaded time / failure reason, delete via a
+    confirmation dialog, "N/10 documents" indicator, polling while a document is PROCESSING
+  - Assistant: public URL with copy + open, `<script>` / `<iframe>` snippets with copy,
+    regenerate behind a confirmation dialog, warning when no document is ready
+  - Usage: totals and answer rate, 14-day stacked bar chart (validated colour pair, hover
+    tooltips, table view), latest 20 questions with outcome, sources and answer
+  - Public page: chat with source chips, muted "not in the documents" style (not an error),
+    retryable error bubble, collapsible "How this was decided" rule results, Enter to send,
+    1,000-character counter, invalid/rotated link screen; works inside the `<iframe>` snippet
+  - Backend for the Usage page: `GET /api/dashboard/usage` (`UsageService`, JWT-scoped) and
+    migration `V2__qa_log_outcome.sql` (`qa_log.outcome`: ANSWERED / NOT_IN_KNOWLEDGE_BASE /
+    FAILED, existing rows backfilled)
+  - Acceptance (backend on scratch Postgres with the offline AI fakes, `npm run dev`, headless
+    Chromium via Playwright):
+    - Full click-through passed: register → upload 2 PDFs (plus a 21-page one, rejected with
+      "PDF has 21 pages; maximum is 20.") → both READY, "2/10 documents" → copy the assistant URL
+      (clipboard checked) → open it in a fresh browser context (incognito) → ask the scholarship
+      question → answer with a "Scholarship_Rules.pdf — Page 1" source chip and the three rule
+      results; an off-topic question shows the muted "Not in the documents" reply
+    - Also checked: Usage chart, tooltip and table; regenerate dialog, then the old link shows
+      "This assistant link isn't valid"; delete dialog (2/10 → 1/10); `<iframe>` snippet pasted
+      into a `file://` page works; iPhone 13 viewport has no horizontal scroll; wrong password
+      message; logout and the protected-route redirect. No page errors
+    - `npm run build` (strict TypeScript) passes; backend `AskPipelineIntegrationTest` (6) adds
+      usage-endpoint isolation between two organizations
 - [ ] Phase 10 — Error handling
 - [ ] Phase 11 — Multi-tenant isolation tests
 - [ ] Phase 12 — Test data

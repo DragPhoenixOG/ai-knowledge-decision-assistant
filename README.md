@@ -16,9 +16,9 @@ Every answer combines two kinds of AI, kept deliberately separate:
 
 ## Setup (so far)
 
-Prerequisites: **Java 21** and a **Neon** project. Maven is optional; the backend ships the
-Maven wrapper (`./mvnw`). The database is remote, so there is no local database to install and
-no Docker.
+Prerequisites: **Java 21**, **Node.js 20.19+** and a **Neon** project. Maven is optional; the
+backend ships the Maven wrapper (`./mvnw`). The database is remote, so there is no local
+database to install and no Docker.
 
 1. Copy the environment template and fill in your values (see comments in the file):
 
@@ -44,6 +44,19 @@ no Docker.
    ```
 
    Expected: `{"status":"UP"}`.
+
+4. Run the frontend (dashboard and public assistant page) in a second terminal:
+
+   ```bash
+   cd frontend
+   npm install
+   npm run dev
+   ```
+
+   Open http://localhost:5173 and register an organization. `APP_BASE_URL` in `.env` must be
+   the frontend's address (default `http://localhost:5173`): the backend only accepts dashboard
+   calls from that origin (CORS) and builds the public assistant link from it. If the backend
+   isn't on `http://localhost:8080`, set `VITE_API_BASE_URL`.
 
 ### Neon cold starts
 
@@ -73,6 +86,7 @@ is a slow request, not a failed one (`backend/src/main/resources/application.yml
 | `GET` | `/api/dashboard/assistant` | JWT | Assistant token, public URL, `<script>` and `<iframe>` embed code |
 | `POST` | `/api/dashboard/assistant/regenerate` | JWT | Rotate the token; the old one stops working immediately |
 | `POST` | `/api/dashboard/retrieval/preview` | JWT | `{"question"}` → the chunks retrieval would use, with every score (no LLM call) |
+| `GET` | `/api/dashboard/usage` | JWT | Question counts (asked / answered / couldn't answer), a 14-day daily series (UTC), the latest 20 questions |
 | `POST` | `/api/ask` | assistant token | Visitor question: `{"assistantToken","question"}` → answer, outcome, references, decisions |
 | `GET` | `/api/public/assistants/{token}` | assistant token | Organization display name for the widget / public page |
 | `GET` | `/widget.js` | public | The embeddable chat widget |
@@ -235,14 +249,39 @@ FROM qa_log ORDER BY created_at DESC LIMIT 1;
 ```
 
 The pipeline isn't one database transaction: the audit rows are written in their own short
-transactions, so no pooled connection sits idle for the seconds Bedrock takes to answer. If a stage fails, the row and an `UNABLE_TO_ANSWER` event are still written (with
-`answer` NULL), and the visitor gets the clean JSON error for that failure.
+transactions, so no pooled connection sits idle for the seconds Bedrock takes to answer. If a
+stage fails, the row and an `UNABLE_TO_ANSWER` event are still written (with `answer` NULL), and
+the visitor gets the clean JSON error for that failure. Each row's `outcome` column says how the
+question ended: `ANSWERED`, `NOT_IN_KNOWLEDGE_BASE` or `FAILED`.
+
+### Frontend
+
+React 19 + TypeScript, built with Vite, styled with Tailwind CSS, routed with React Router
+(`frontend/`). No component library: the few shared pieces (buttons, alerts, a confirm dialog
+on the native `<dialog>` element, a copy button) are in `src/components/ui.tsx`.
+
+| Route | Login | What it does |
+|---|---|---|
+| `/login`, `/register` | no | Organization sign-up and log-in, with field-level validation messages |
+| `/dashboard/knowledge-base` | yes | Drag-and-drop or file-picker upload (several PDFs at once, uploaded one by one with a progress bar, then a "processing" state while the backend extracts and indexes them); list with status, pages, size and upload time; failure reasons; delete with confirmation; "3/10 documents" limit indicator. Files that break a limit are rejected before uploading |
+| `/dashboard/assistant` | yes | Public link with copy and open buttons; `<script>` widget and `<iframe>` snippets with copy buttons; regenerate with a confirmation dialog; a warning while no document is ready |
+| `/dashboard/usage` | yes | Totals, answer rate, a 14-day stacked bar chart (with a table view) and the latest 20 questions with their outcome, sources and answer |
+| `/assistant/{token}` | no | The public chat page (also what the `<iframe>` snippet shows): answers with source chips such as "Scholarship_Rules.pdf — Page 2", a muted "not in the documents" style that isn't an error, a retryable error state, and a collapsible "How this was decided" list of the rule-engine results |
+
+The session (JWT) is kept in `localStorage` and cleared at expiry or on any 401 from the
+dashboard API, which sends the user back to log in.
+
+```bash
+cd frontend
+npm run build      # type-check and production build into frontend/dist
+npm run preview    # serve the build on http://localhost:5173
+```
 
 ### Assistant and embed widget (so far)
 
 Each organization has one assistant with a public token (`ast_…`). The dashboard API returns:
 
-- a public URL, `{APP_BASE_URL}/assistant/{token}` (the standalone page, built with the frontend);
+- a public URL, `{APP_BASE_URL}/assistant/{token}` (the standalone chat page in the frontend);
 - a `<script>` snippet that loads `{API_BASE_URL}/widget.js`, a floating chat button for any
   website;
 - an `<iframe>` snippet for the standalone page.
@@ -387,6 +426,19 @@ Choices made where the spec left room; consolidated in Phase 13.
 - **A "not in the knowledge base" response returns no decisions**, even if the rule engine ran
   before the model declined: a decision with no grounded answer around it would read as an
   unexplained verdict. They're still in that question's `qa_log` row.
+- **The dashboard keeps its JWT in `localStorage`.** Simple, and it survives reloads; the cost is
+  that a successful XSS could read it. React escapes all rendered text and the app renders no
+  HTML from the API, which keeps that risk low; an httpOnly cookie plus CSRF protection would be
+  the production choice.
+- **Uploads run one at a time** from the browser, because each upload request returns only
+  after the backend has extracted and embedded the PDF. Parallel uploads would just compete for
+  the same Bedrock rate limit.
+- **Usage days are UTC calendar days**, so the chart is the same for every viewer.
+- **One `.env` for backend and frontend.** Vite reads the repo-root `.env`, and only `VITE_*`
+  variables are exposed to browser code, so database and AWS secrets never reach the bundle.
+- **The usage page lists visitors' questions** (the organization's own data, from `qa_log`)
+  because "what did people ask that we couldn't answer?" tells an organization which document to
+  upload next.
 - **Use Neon's direct endpoint, not the `-pooler` one**, in `DATABASE_URL`: Flyway's migration
   lock doesn't work reliably through PgBouncer in transaction mode.
 - **Enabling pgvector needs an owner-level role.** Neon's default `neondb_owner` role can run

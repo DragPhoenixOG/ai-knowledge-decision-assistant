@@ -1,6 +1,7 @@
 package com.assistant.pipeline;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -74,6 +75,7 @@ class AskPipelineIntegrationTest {
 
     private final List<UUID> createdOrgs = new ArrayList<>();
     private AuthResponse acme;
+    private AuthResponse globex;
     private UUID acmeId;
     private String acmeToken;
 
@@ -81,7 +83,7 @@ class AskPipelineIntegrationTest {
     void twoOrganizationsWithTheirOwnDocuments() throws Exception {
         fakeLlm.reset();
         acme = register("Acme University");
-        AuthResponse globex = register("Globex HR");
+        globex = register("Globex HR");
         acmeId = acme.organization().id();
         acmeToken = assistantService.getForOrganization(acmeId).token();
 
@@ -221,8 +223,46 @@ class AskPipelineIntegrationTest {
         assertUsage(2, 0, 2);
         List<QaLog> rows = qaLogs.findTop20ByOrganizationIdOrderByCreatedAtDesc(acmeId);
         assertThat(rows).extracting(QaLog::getAnswer).containsOnlyOnce((String) null);
+        assertThat(rows).extracting(QaLog::getOutcome)
+            .containsExactlyInAnyOrder(QaOutcome.FAILED, QaOutcome.NOT_IN_KNOWLEDGE_BASE);
         assertThat(rows).filteredOn(r -> r.getAnswer() != null).singleElement()
             .satisfies(r -> assertThat(r.getDecisionsJson()).isEqualTo("[]"));
+    }
+
+    @Test
+    void usagePageShowsOnlyTheOrganizationsOwnCountsAndQuestions() throws Exception {
+        String globexToken = assistantService.getForOrganization(globex.organization().id()).token();
+        ask(acmeToken, "What is the attendance policy?").andExpect(status().isOk());
+        ask(acmeToken, "Where can I buy a parking permit?").andExpect(status().isOk());
+        ask(globexToken, "How many days of annual leave does an employee receive?").andExpect(status().isOk());
+
+        String today = java.time.LocalDate.now(java.time.ZoneOffset.UTC).toString();
+        mvc.perform(get("/api/dashboard/usage").header(HttpHeaders.AUTHORIZATION, "Bearer " + acme.accessToken()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.totals.questionsAsked").value(2))
+            .andExpect(jsonPath("$.totals.answered").value(1))
+            .andExpect(jsonPath("$.totals.unableToAnswer").value(1))
+            .andExpect(jsonPath("$.days.length()").value(14))
+            .andExpect(jsonPath("$.days[13].date").value(today))
+            .andExpect(jsonPath("$.days[13].questionsAsked").value(2))
+            .andExpect(jsonPath("$.days[0].questionsAsked").value(0))
+            // Newest first.
+            .andExpect(jsonPath("$.recentQuestions.length()").value(2))
+            .andExpect(jsonPath("$.recentQuestions[0].question").value("Where can I buy a parking permit?"))
+            .andExpect(jsonPath("$.recentQuestions[0].outcome").value("NOT_IN_KNOWLEDGE_BASE"))
+            .andExpect(jsonPath("$.recentQuestions[0].references").isEmpty())
+            .andExpect(jsonPath("$.recentQuestions[1].outcome").value("ANSWERED"))
+            .andExpect(jsonPath("$.recentQuestions[1].references[0].document").value("Attendance_Policy.pdf"))
+            .andExpect(jsonPath("$.recentQuestions[1].references[0].page").value(2));
+
+        mvc.perform(get("/api/dashboard/usage").header(HttpHeaders.AUTHORIZATION, "Bearer " + globex.accessToken()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.totals.questionsAsked").value(1))
+            .andExpect(jsonPath("$.totals.answered").value(1))
+            .andExpect(jsonPath("$.recentQuestions.length()").value(1))
+            .andExpect(jsonPath("$.recentQuestions[0].question").value(Matchers.containsString("annual leave")));
+
+        mvc.perform(get("/api/dashboard/usage")).andExpect(status().isUnauthorized());
     }
 
     @Test
