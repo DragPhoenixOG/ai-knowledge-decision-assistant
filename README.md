@@ -82,6 +82,7 @@ is a slow request, not a failed one (`backend/src/main/resources/application.yml
 | `GET` | `/api/dashboard/me` | JWT | Current organization's account details |
 | `GET` | `/api/dashboard/documents` | JWT | List documents (status, pages, size, chunk count) + limits |
 | `POST` | `/api/dashboard/documents` | JWT | Upload a PDF (multipart field `file`), processed synchronously |
+| `GET` | `/api/dashboard/documents/{id}` | JWT | One document (status, pages, size, chunk count); another organization's is a 404 |
 | `DELETE` | `/api/dashboard/documents/{id}` | JWT | Delete a document, its chunks and its stored file |
 | `GET` | `/api/dashboard/assistant` | JWT | Assistant token, public URL, `<script>` and `<iframe>` embed code |
 | `POST` | `/api/dashboard/assistant/regenerate` | JWT | Rotate the token; the old one stops working immediately |
@@ -277,6 +278,30 @@ In short:
 [`scripts/error-checklist.sh`](scripts/error-checklist.sh) runs the checklist against a live
 backend (`--bedrock-down` for the Bedrock failure cases); `ErrorHandlingChecklistIntegrationTest`,
 `BedrockFaultsIntegrationTest` and `GlobalExceptionHandlerTest` automate it.
+
+### Security and tenant isolation
+
+Each organization's documents, questions and settings are invisible to every other
+organization. The organization always comes from a credential, never from the request: the
+signed JWT's subject on the dashboard, the assistant token on `/api/ask`. Every query filters by
+`organization_id`, and a composite foreign key stops a chunk from being filed under another
+organization's document. The LLM only sees what tenant-scoped retrieval returns, so isolation
+doesn't depend on the model following instructions.
+
+`MultiTenantIsolationIntegrationTest` proves it with two organizations from different domains
+(details and results in [`docs/isolation-tests.md`](docs/isolation-tests.md)):
+
+| Test | Result |
+|---|---|
+| `orgAsAssistantCannotAnswerFromOrgBsDocuments` | Org A's assistant, asked a question only org B's PDF answers, returns "not found in the knowledge base"; none of org B's text reaches the response, org A's log or the LLM (also with org B's sentence pasted verbatim, and in reverse) |
+| `whenOrgAsAssistantDoesAnswerOnlyOrgAsExcerptsReachTheLlm` | A half-A, half-B question is answered from org A's documents only |
+| `orgAsAssistantTokenIsRejectedByEveryDashboardEndpoint` | Org A's assistant token gets 401 from every `/api/dashboard/**` endpoint (listed at runtime), with no side effects |
+| `orgAsJwtCannotFetchOrDeleteOrgBsDocumentsAndLearnsNothingAboutThem` | Org A's JWT gets 404 for org B's documents, identical to a nonexistent ID; org B's document is untouched |
+| `everyOtherDashboardReadIsScopedToTheCallersOrganization` | Account, assistant, usage and retrieval preview show only org A's data |
+| `editingOrUnsigningTheJwtCannotSwitchToAnotherOrganization` | A JWT edited to name org B, or with its signature stripped, gets 401 |
+
+All six pass, and they fail when an organization filter is removed from the retrieval SQL or
+the document lookup.
 
 ### Frontend
 

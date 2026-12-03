@@ -17,7 +17,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
-/** Listing and deleting an organization's documents. Always scoped by organization id. */
+/** Listing, reading and deleting an organization's documents. Always scoped by organization id. */
 @Service
 public class KnowledgeBaseService {
 
@@ -51,13 +51,23 @@ public class KnowledgeBaseService {
     }
 
     /**
+     * One document of this organization. A document belonging to another organization is
+     * reported exactly like a missing one (404), so ids can't be probed.
+     */
+    public DocumentView get(UUID organizationId, UUID documentId) {
+        return tx.execute(status -> {
+            Document document = findOwn(organizationId, documentId);
+            return DocumentView.of(document, chunks.countByOrganizationIdAndDocumentId(organizationId, documentId));
+        });
+    }
+
+    /**
      * Deletes the document, its chunks and its stored file. A document belonging to another
      * organization is reported exactly like a missing one (404), so ids can't be probed.
      */
     public void delete(UUID organizationId, UUID documentId) {
         tx.executeWithoutResult(status -> {
-            Document document = documents.findByIdAndOrganizationId(documentId, organizationId)
-                .orElseThrow(() -> ApiException.notFound("DOCUMENT_NOT_FOUND", "Document not found."));
+            Document document = findOwn(organizationId, documentId);
             chunks.deleteByOrganizationIdAndDocumentId(organizationId, documentId);
             documents.delete(document);
         });
@@ -67,5 +77,10 @@ public class KnowledgeBaseService {
             // The database rows are gone, so the document is deleted for the user; log the orphan file.
             log.warn("Deleted document {} but could not remove its stored file", documentId, e);
         }
+    }
+
+    private Document findOwn(UUID organizationId, UUID documentId) {
+        return documents.findByIdAndOrganizationId(documentId, organizationId)
+            .orElseThrow(() -> ApiException.notFound("DOCUMENT_NOT_FOUND", "Document not found."));
     }
 }

@@ -251,7 +251,29 @@ acceptance check passes. Notes under each phase record how acceptance was verifi
     - Full backend suite: 73 tests, all passing
     - To verify on your side: `scripts/error-checklist.sh` against your Neon + Bedrock backend,
       then once more with `--bedrock-down` after restarting with invalid model IDs
-- [ ] Phase 11 — Multi-tenant isolation tests
+- [x] **Phase 11 — Multi-tenant isolation tests**
+  - `MultiTenantIsolationIntegrationTest` (6 tests): Acme University (attendance, scholarship
+    PDFs) vs Globex Corporation (leave, remote-work PDFs), through the real HTTP API. Every
+    "blocked" check has a control showing that the same request works for the owner:
+    - Org A's assistant asked a question only org B's PDF answers → `NOT_IN_KNOWLEDGE_BASE`, no
+      org B text in the response, org A's `qa_log` or the LLM's context (`FakeLlmClient` now
+      records every excerpt it is given). Same with org B's sentence pasted verbatim, and in
+      reverse. A half-A/half-B question is answered from org A's documents only
+    - Org A's assistant token → 401 on every `/api/dashboard/**` endpoint, enumerated from
+      Spring's handler mappings at runtime (9 today) as `Bearer`, `?access_token=` and raw
+      header; nothing changed as a side effect; org A's JWT gets 2xx on all 9
+    - Org A's JWT on org B's document → 404, byte-for-byte the same as a nonexistent ID, for
+      both GET and DELETE; org B's row, chunks and file untouched
+    - Account, assistant, usage and retrieval preview are scoped; rotating A's token leaves B's
+    - A JWT with `sub` edited to org B, or with `"alg": "none"`, → 401
+  - New `GET /api/dashboard/documents/{id}` (org-scoped) so "fetch another organization's
+    document" is a literal check
+  - Mutation check: removing the organization filter from the retrieval SQL fails 3 tests;
+    looking documents up by ID alone fails the fetch/delete test (code restored afterwards)
+  - `docs/isolation-tests.md`: quotable summary, what was tested, results, mutation checks, how
+    isolation is enforced, related tests. README has a new "Security and tenant isolation"
+    section naming all six tests
+  - Full backend suite: 79 tests, all passing
 - [ ] Phase 12 — Test data
 - [ ] Phase 13 — README.md
 - [ ] Phase 14 — Demo video script

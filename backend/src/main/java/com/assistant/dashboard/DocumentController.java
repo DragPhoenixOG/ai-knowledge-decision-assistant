@@ -49,6 +49,12 @@ public class DocumentController {
         return ingestion.upload(principal.organizationId(), file);
     }
 
+    /** One document, e.g. to poll its status. Another organization's document is a 404. */
+    @GetMapping("/{id}")
+    public DocumentView get(@AuthenticationPrincipal OrgPrincipal principal, @PathVariable UUID id) {
+        return knowledgeBase.get(principal.organizationId(), id);
+    }
+
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void delete(@AuthenticationPrincipal OrgPrincipal principal, @PathVariable UUID id) {

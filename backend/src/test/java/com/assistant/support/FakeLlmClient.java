@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -41,10 +42,12 @@ public class FakeLlmClient implements LlmClient {
     private final AtomicBoolean failing = new AtomicBoolean();
     private final AtomicReference<String> nextAnswer = new AtomicReference<>();
     private final AtomicReference<Decomposition> lastDecomposition = new AtomicReference<>();
+    private final List<RetrievedChunk> contextSeen = new CopyOnWriteArrayList<>();
 
     @Override
     public Decomposition understand(String question, List<RetrievedChunk> context) {
         understandCalls.incrementAndGet();
+        contextSeen.addAll(context);
         failIfAsked();
         String q = question.toLowerCase(Locale.ROOT);
 
@@ -103,6 +106,7 @@ public class FakeLlmClient implements LlmClient {
     public String generateAnswer(String question, Decomposition decomposition, List<DecisionResult> decisions,
                                  List<RetrievedChunk> context) {
         answerCalls.incrementAndGet();
+        contextSeen.addAll(context);
         failIfAsked();
         String canned = nextAnswer.getAndSet(null);
         if (canned != null) {
@@ -153,11 +157,17 @@ public class FakeLlmClient implements LlmClient {
         return lastDecomposition.get();
     }
 
+    /** Every document excerpt passed to either call since the last {@link #reset}. */
+    public List<RetrievedChunk> contextSeen() {
+        return List.copyOf(contextSeen);
+    }
+
     public void reset() {
         understandCalls.set(0);
         answerCalls.set(0);
         failing.set(false);
         nextAnswer.set(null);
         lastDecomposition.set(null);
+        contextSeen.clear();
     }
 }
