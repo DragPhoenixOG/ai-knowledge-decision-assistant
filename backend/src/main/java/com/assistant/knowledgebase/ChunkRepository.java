@@ -19,8 +19,21 @@ public interface ChunkRepository extends JpaRepository<Chunk, UUID> {
 
     long countByOrganizationId(UUID organizationId);
 
+    @Query("""
+        select c.documentId as documentId, count(c) as chunkCount
+          from Chunk c
+         where c.organizationId = :organizationId
+         group by c.documentId""")
+    List<DocumentChunkCount> countChunksPerDocument(@Param("organizationId") UUID organizationId);
+
     @Modifying
     @Query("delete from Chunk c where c.organizationId = :organizationId and c.documentId = :documentId")
     int deleteByOrganizationIdAndDocumentId(@Param("organizationId") UUID organizationId,
                                             @Param("documentId") UUID documentId);
+
+    interface DocumentChunkCount {
+        UUID getDocumentId();
+
+        long getChunkCount();
+    }
 }

@@ -67,6 +67,9 @@ is a slow request, not a failed one (`backend/src/main/resources/application.yml
 | `POST` | `/api/auth/register` | public | Create an organization (+ its assistant); returns a JWT |
 | `POST` | `/api/auth/login` | public | Log in; returns a JWT (24 h) |
 | `GET` | `/api/dashboard/me` | JWT | Current organization's account details |
+| `GET` | `/api/dashboard/documents` | JWT | List documents (status, pages, size, chunk count) + limits |
+| `POST` | `/api/dashboard/documents` | JWT | Upload a PDF (multipart field `file`), processed synchronously |
+| `DELETE` | `/api/dashboard/documents/{id}` | JWT | Delete a document, its chunks and its stored file |
 | `GET` | `/actuator/health` | public | Health check |
 
 Errors always use one JSON shape: `{"error": "CODE", "message": "human-readable"}`.
@@ -75,6 +78,41 @@ Errors always use one JSON shape: `{"error": "CODE", "message": "human-readable"
 curl -X POST localhost:8080/api/auth/register -H 'Content-Type: application/json' \
   -d '{"organizationName":"Acme University","email":"admin@acme.test","password":"a-long-password"}'
 ```
+
+```bash
+curl -X POST localhost:8080/api/dashboard/documents -H "Authorization: Bearer $JWT" \
+  -F "file=@Scholarship_Rules.pdf"
+```
+
+### Knowledge base (so far)
+
+Upload flow: validate → create the document as `PROCESSING` → store the file → extract text per
+page (PDFBox) → chunk → embed each chunk (Titan Text Embeddings v2, 1024 dimensions) → save
+chunks and mark `READY`. Any failure after the document is created marks it `FAILED` with a
+reason the dashboard shows. A sweeper also fails anything left in `PROCESSING` for 15 minutes
+(e.g. after a server restart).
+
+| Check | Error code | HTTP |
+|---|---|---|
+| Org already has 10 documents | `DOCUMENT_LIMIT_EXCEEDED` | 409 |
+| File empty / missing | `EMPTY_FILE` / `FILE_REQUIRED` | 400 |
+| File over 10 MB | `FILE_TOO_LARGE` | 413 |
+| Not a PDF (no `%PDF-` header) | `INVALID_FILE_TYPE` | 415 |
+| Corrupt or password-protected PDF | `INVALID_PDF` | 400 |
+| More than 20 pages | `PAGE_LIMIT_EXCEEDED` | 400 |
+
+Chunking: whole sentences packed to ~400 estimated tokens (minimum 300, maximum 500), ending at
+a paragraph break when possible, with ~15% sentence overlap between consecutive chunks. Chunks
+never span two pages, so each one cites one exact page.
+
+The AWS identity needs `bedrock:InvokeModel` on the Titan embedding model, with model access
+enabled for it in the Bedrock console.
+
+### Running without AWS (development only)
+
+`./mvnw spring-boot:test-run` starts the real app but swaps Titan for an offline fake embedder
+(a hashed bag-of-words; it lives in the test sources and is never packaged). Useful for UI work
+without AWS credentials; answers will be poor because the vectors aren't semantic.
 
 ### Running the tests
 
@@ -85,7 +123,8 @@ cd backend
 
 The integration tests need a real Postgres with pgvector (there is no in-memory substitute for
 the `vector` type). They use `DATABASE_*` from `.env`, or `TEST_DATABASE_*` if set; a separate
-Neon branch is a good choice. Tests roll back or clean up the rows they create.
+Neon branch is a good choice. Tests roll back or clean up the rows they create. They never call
+Bedrock: embeddings come from the offline fake described above.
 
 ## Decisions and known limitations (running log)
 
@@ -118,6 +157,26 @@ Choices made where the spec left room; consolidated in Phase 13.
   prefix (47 characters) so a leaked token is easy to recognise.
 - **CORS**: `/api/ask` and `/api/public/**` accept any origin (the widget runs on customer
   sites; no cookies are used). Other `/api` routes only accept the `APP_BASE_URL` origin.
+- **Chunks never span pages.** Each chunk has one exact page number, so citations are precise;
+  the cost is that a section running across a page break is split (overlap doesn't cross pages).
+- **Token counts are estimated as characters / 4** while chunking; once embedded, Titan's own
+  `inputTextTokenCount` is stored in `chunks.token_count`.
+- **No vector index for now (see above); embeddings are normalised** (`normalize: true`), which
+  suits cosine distance.
+- **Processing is synchronous** within the upload request (MVP). Embedding calls run 4 at a
+  time; DB transactions are kept short and never wait on Bedrock. Production would use a queue
+  and a worker.
+- **Uploaded files are stored on local disk** at `{STORAGE_ROOT}/{orgId}/{documentId}.pdf`
+  (default `backend/storage`), built from server-generated ids only. Production would use S3;
+  `DocumentStorage` is the seam.
+- **An upload that is accepted but then fails processing returns `201` with `status: FAILED`**
+  and an `errorMessage`, because the document exists and is listed; validation failures return
+  4xx and create nothing.
+- **The document limit is enforced under a row lock** on the organization, so concurrent uploads
+  can't push an org past 10 documents.
+- **AWS credentials**: `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` (+ optional
+  `AWS_SESSION_TOKEN`) are used when set, including from `.env`; otherwise the SDK's default
+  chain (profile, SSO, instance role) applies.
 - **Use Neon's direct endpoint, not the `-pooler` one**, in `DATABASE_URL`: Flyway's migration
   lock doesn't work reliably through PgBouncer in transaction mode.
 - **Enabling pgvector needs an owner-level role.** Neon's default `neondb_owner` role can run

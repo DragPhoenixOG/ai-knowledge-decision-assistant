@@ -48,6 +48,13 @@ spring:
     enabled: true
     locations: classpath:db/migration
 
+  servlet:
+    multipart:
+      # Hard transport cap. The real 10 MB limit is checked by the upload service so it can
+      # answer with a clear FILE_TOO_LARGE error; anything above this cap gets the same code.
+      max-file-size: 25MB
+      max-request-size: 26MB
+
 server:
   port: ${SERVER_PORT:8080}
 
@@ -60,6 +67,40 @@ app:
     secret: ${JWT_SECRET:}
     ttl: 24h
     issuer: ai-knowledge-assistant
+
+  aws:
+    # Standard AWS variable names. If the access key pair is set (as real environment
+    # variables or in .env) it is used directly; otherwise the SDK's default credentials
+    # chain applies (env vars, ~/.aws profile, SSO, instance role...).
+    region: ${AWS_REGION:us-east-1}
+    access-key-id: ${AWS_ACCESS_KEY_ID:}
+    secret-access-key: ${AWS_SECRET_ACCESS_KEY:}
+    session-token: ${AWS_SESSION_TOKEN:}
+
+  bedrock:
+    embedding-model-id: ${BEDROCK_EMBEDDING_MODEL_ID:amazon.titan-embed-text-v2:0}
+    llm-model-id: ${BEDROCK_LLM_MODEL_ID:}
+
+  storage:
+    # Uploaded PDFs are kept on local disk under {root}/{organizationId}/{documentId}.pdf.
+    # Relative to the backend's working directory. (S3 would replace this in production.)
+    root: ${STORAGE_ROOT:./storage}
+
+  knowledge-base:
+    max-documents: 10
+    max-pages: 20
+    max-file-size: 10MB
+    # Concurrent Titan calls while embedding one document's chunks.
+    embedding-concurrency: 4
+    # A document still PROCESSING after this long is marked FAILED (e.g. server restarted).
+    stale-processing-after: 15m
+
+  chunking:
+    # Token counts are estimated as characters / 4 before embedding.
+    target-tokens: 400
+    min-tokens: 300
+    max-tokens: 500
+    overlap-ratio: 0.15
 
 management:
   endpoints:

@@ -56,7 +56,23 @@ acceptance check passes. Notes under each phase record how acceptance was verifi
       for other origins on dashboard routes, allowed for any origin on `/api/ask`
     - App refuses to start without a 32+ byte `JWT_SECRET`
     - Full suite: 10/10 pass
-- [ ] Phase 3 — Knowledge base upload & processing
+- [x] **Phase 3 — Knowledge base upload & processing**
+  - `POST/GET/DELETE /api/dashboard/documents`: validation (10 docs, 10 MB, PDF header,
+    readable PDF, 20 pages) with named error codes; doc limit enforced under an org row lock
+  - Processing: PDFBox per-page text → page-bounded sentence chunker (~400 tokens, 300–500,
+    ~15% overlap, paragraph-aware) → Titan v2 embeddings via `BedrockEmbeddingClient` (AWS SDK
+    v2, 4 concurrent calls) → chunks saved, document `READY`; any failure → `FAILED` + reason;
+    sweeper fails documents stuck in `PROCESSING` > 15 min
+  - Local per-org file storage behind a `DocumentStorage` interface
+  - Acceptance (scratch Postgres; **embeddings from the offline test fake, per option B** —
+    owner verifies real Titan locally):
+    - `DocumentUploadIntegrationTest` (5) and `TextChunkerTest` (3) pass; full suite 18/18
+    - Running app (`spring-boot:test-run`) with curl and a reportlab-made 3-page PDF: `201 READY`,
+      4 chunks on pages 1/1/2/3 with sentence overlap; 21-page PDF → `400 PAGE_LIMIT_EXCEEDED`
+      ("PDF has 21 pages; maximum is 20."); non-PDF → `415 INVALID_FILE_TYPE`; 11th document →
+      `409 DOCUMENT_LIMIT_EXCEEDED`; org B deleting org A's document → `404`; org A delete →
+      `204`, document row, chunks and file gone
+    - Embedding outage and text-less PDF → `FAILED` with a stored reason, shown in the list
 - [ ] Phase 4 — Assistant URL & embed widget
 - [ ] Phase 5 — Retrieval
 - [ ] Phase 6 — LLM integration

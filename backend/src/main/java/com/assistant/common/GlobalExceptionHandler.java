@@ -1,15 +1,21 @@
 package com.assistant.common;
 
+import com.assistant.config.AppProperties;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.MultipartException;
+import org.springframework.web.multipart.support.MissingServletRequestPartException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 /**
@@ -20,6 +26,12 @@ import org.springframework.web.servlet.resource.NoResourceFoundException;
 public class GlobalExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
+    private final AppProperties props;
+
+    public GlobalExceptionHandler(AppProperties props) {
+        this.props = props;
+    }
 
     @ExceptionHandler(ApiException.class)
     ResponseEntity<ApiError> handleApi(ApiException e) {
@@ -39,6 +51,37 @@ public class GlobalExceptionHandler {
     ResponseEntity<ApiError> handleUnreadable(HttpMessageNotReadableException e) {
         return ResponseEntity.badRequest()
             .body(new ApiError("MALFORMED_REQUEST", "Request body is missing or is not valid JSON."));
+    }
+
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    ResponseEntity<ApiError> handleTypeMismatch(MethodArgumentTypeMismatchException e) {
+        return ResponseEntity.badRequest()
+            .body(new ApiError("INVALID_PARAMETER", "Invalid value for '" + e.getName() + "'."));
+    }
+
+    /** Uploads above the transport cap; smaller oversized files are caught by the upload service. */
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    ResponseEntity<ApiError> handleMaxUpload(MaxUploadSizeExceededException e) {
+        return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE).body(new ApiError("FILE_TOO_LARGE",
+            "File exceeds the maximum upload size of " + props.knowledgeBase().maxFileSize().toMegabytes() + " MB."));
+    }
+
+    @ExceptionHandler(MissingServletRequestPartException.class)
+    ResponseEntity<ApiError> handleMissingPart(MissingServletRequestPartException e) {
+        return ResponseEntity.badRequest()
+            .body(new ApiError("FILE_REQUIRED", "Attach the PDF as the multipart form field '" + e.getRequestPartName() + "'."));
+    }
+
+    @ExceptionHandler(MultipartException.class)
+    ResponseEntity<ApiError> handleMultipart(MultipartException e) {
+        return ResponseEntity.badRequest()
+            .body(new ApiError("MALFORMED_REQUEST", "The upload must be a multipart/form-data request."));
+    }
+
+    @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
+    ResponseEntity<ApiError> handleMediaType(HttpMediaTypeNotSupportedException e) {
+        return ResponseEntity.status(HttpStatus.UNSUPPORTED_MEDIA_TYPE)
+            .body(new ApiError("UNSUPPORTED_MEDIA_TYPE", "Content type " + e.getContentType() + " is not supported here."));
     }
 
     @ExceptionHandler(NoResourceFoundException.class)
