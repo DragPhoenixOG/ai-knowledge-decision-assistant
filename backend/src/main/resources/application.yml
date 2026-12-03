@@ -51,6 +51,16 @@ spring:
 server:
   port: ${SERVER_PORT:8080}
 
+app:
+  # Frontend origin: allowed by CORS for dashboard calls, and used to build public
+  # assistant links.
+  base-url: ${APP_BASE_URL:http://localhost:5173}
+  jwt:
+    # HMAC-SHA256 signing key; startup fails if it is missing or shorter than 32 bytes.
+    secret: ${JWT_SECRET:}
+    ttl: 24h
+    issuer: ai-knowledge-assistant
+
 management:
   endpoints:
     web:

@@ -2,6 +2,7 @@ package com.assistant;
 
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.boot.context.properties.ConfigurationPropertiesScan;
 import org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration;
 
 /**
@@ -9,6 +10,7 @@ import org.springframework.boot.autoconfigure.security.servlet.UserDetailsServic
  * organizations authenticate with their own credentials and a JWT.
  */
 @SpringBootApplication(exclude = UserDetailsServiceAutoConfiguration.class)
+@ConfigurationPropertiesScan
 public class AssistantApplication {
 
     public static void main(String[] args) {

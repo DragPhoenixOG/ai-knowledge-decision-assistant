@@ -60,6 +60,22 @@ is a slow request, not a failed one (`backend/src/main/resources/application.yml
 | `max-lifetime` | 4 min 40 s | No connection outlives a suspend/resume cycle |
 | `connection-test-query` | `SELECT 1` | A stale connection is detected and replaced before use |
 
+### API (so far)
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| `POST` | `/api/auth/register` | public | Create an organization (+ its assistant); returns a JWT |
+| `POST` | `/api/auth/login` | public | Log in; returns a JWT (24 h) |
+| `GET` | `/api/dashboard/me` | JWT | Current organization's account details |
+| `GET` | `/actuator/health` | public | Health check |
+
+Errors always use one JSON shape: `{"error": "CODE", "message": "human-readable"}`.
+
+```bash
+curl -X POST localhost:8080/api/auth/register -H 'Content-Type: application/json' \
+  -d '{"organizationName":"Acme University","email":"admin@acme.test","password":"a-long-password"}'
+```
+
 ### Running the tests
 
 ```bash
@@ -87,6 +103,21 @@ Choices made where the spec left room; consolidated in Phase 13.
 - **`documents.error_message`** stores why processing failed, so the dashboard can show it.
 - **No approximate vector index yet.** An org holds at most 10 documents × 20 pages, so an exact
   cosine scan over that org's chunks is fast and has perfect recall. Revisited in Phase 5.
+- **JWTs use Spring Security's built-in support** (`oauth2-resource-server`, HS256 with
+  `JWT_SECRET`) rather than a hand-written filter. Claims: `sub` = organization id, `email`,
+  `iss`, 24 h expiry. The app refuses to start if `JWT_SECRET` is shorter than 32 bytes.
+- **Dashboard endpoints get the organization id only from the JWT**, as an `OrgPrincipal`
+  (`@AuthenticationPrincipal`). An org id in the body, path or query string is never used.
+- **Bearer tokens are only read on `/api/dashboard/**`.** Public routes (`/api/auth/**`,
+  `/api/ask`, `/api/public/**`) ignore the `Authorization` header; any route not listed is
+  denied.
+- **Registering also logs in**: `/register` returns the same JWT response as `/login`.
+- **Login gives the same 401 for an unknown email and a wrong password**, and both paths run one
+  bcrypt check, so responses don't reveal which emails are registered.
+- **Assistant tokens** are 256 random bits from `SecureRandom`, base64url-encoded with an `ast_`
+  prefix (47 characters) so a leaked token is easy to recognise.
+- **CORS**: `/api/ask` and `/api/public/**` accept any origin (the widget runs on customer
+  sites; no cookies are used). Other `/api` routes only accept the `APP_BASE_URL` origin.
 - **Use Neon's direct endpoint, not the `-pooler` one**, in `DATABASE_URL`: Flyway's migration
   lock doesn't work reliably through PgBouncer in transaction mode.
 - **Enabling pgvector needs an owner-level role.** Neon's default `neondb_owner` role can run

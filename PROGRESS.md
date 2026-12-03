@@ -36,7 +36,26 @@ acceptance check passes. Notes under each phase record how acceptance was verifi
       extension present, every entity round-trips incl. 1024-d vector and JSONB, generated
       `tsvector` populated, org-scoped document lookup, composite FK rejects a chunk filed under
       another org)
-- [ ] Phase 2 — Organization auth & dashboard skeleton
+- [x] **Phase 2 — Organization auth & dashboard skeleton**
+  - `POST /api/auth/register` (bcrypt password, default assistant with a 256-bit random
+    `ast_…` token, returns JWT), `POST /api/auth/login` (HS256 JWT: `sub` = org id, `email`,
+    24 h expiry)
+  - Security chain: `/api/auth/**`, `/api/ask`, `/api/public/**`, health public;
+    `/api/dashboard/**` needs a JWT; everything else denied. Org id reaches controllers only as
+    `OrgPrincipal` from the JWT
+  - `GET /api/dashboard/me`; shared `{"error","message"}` JSON errors (incl. 401/403 from
+    Spring Security); CORS (widget routes: any origin, dashboard: `APP_BASE_URL` only)
+  - Acceptance (scratch Postgres in the dev container):
+    - `AuthAndTenantIsolationIntegrationTest` (5 tests) passes: two orgs register + log in and
+      each JWT's `/me` returns only its own org, even with the other org's id in the query
+      string; missing, malformed, wrongly-signed, expired and assistant tokens all get 401;
+      unknown email and wrong password give identical 401s; duplicate email (any case) → 409;
+      invalid input → 400
+    - Running app checked with curl: same register/login/`/me` isolation, JWT payload has
+      `sub`/`email`/24 h expiry, CORS preflight allowed for `APP_BASE_URL` and refused (403)
+      for other origins on dashboard routes, allowed for any origin on `/api/ask`
+    - App refuses to start without a 32+ byte `JWT_SECRET`
+    - Full suite: 10/10 pass
 - [ ] Phase 3 — Knowledge base upload & processing
 - [ ] Phase 4 — Assistant URL & embed widget
 - [ ] Phase 5 — Retrieval
