@@ -16,23 +16,84 @@ Every answer combines two kinds of AI, kept deliberately separate:
 
 ## Setup (so far)
 
-The database is a remote **Neon** Postgres instance, so there is no local database to install
-and no Docker.
+Prerequisites: **Java 21** and a **Neon** project. Maven is optional; the backend ships the
+Maven wrapper (`./mvnw`). The database is remote, so there is no local database to install and
+no Docker.
 
-1. Copy the environment template and fill in your values:
+1. Copy the environment template and fill in your values (see comments in the file):
 
    ```bash
    cp .env.example .env
    ```
 
-2. Enable pgvector once on your Neon database (the Phase 1 Flyway migration also does this
-   automatically). In the Neon console, open **SQL Editor** and run:
+   The backend reads `.env` from the repo root automatically; real environment variables
+   override it.
 
-   ```sql
-   CREATE EXTENSION IF NOT EXISTS vector;
+2. Run the backend. Flyway creates the schema on first start (including
+   `CREATE EXTENSION IF NOT EXISTS vector`):
+
+   ```bash
+   cd backend
+   ./mvnw spring-boot:run
    ```
+
+3. Check it is up:
+
+   ```bash
+   curl http://localhost:8080/actuator/health
+   ```
+
+   Expected: `{"status":"UP"}`.
+
+### Neon cold starts
+
+Neon's free tier suspends the database after about 5 minutes without queries. The first
+request after that waits a few seconds while Neon resumes. The connection pool is tuned so this
+is a slow request, not a failed one (`backend/src/main/resources/application.yml`):
+
+| Setting | Value | Why |
+|---|---|---|
+| `maximum-pool-size` | 5 | Small pool; Neon's free tier has a low connection limit |
+| `minimum-idle` | 0 | Let the pool drain when idle so Neon can suspend |
+| `connection-timeout` | 30 s | Long enough to wait out a cold start |
+| `idle-timeout` | 4 min | Close idle connections before Neon's ~5 min suspend |
+| `max-lifetime` | 4 min 40 s | No connection outlives a suspend/resume cycle |
+| `connection-test-query` | `SELECT 1` | A stale connection is detected and replaced before use |
+
+### Running the tests
+
+```bash
+cd backend
+./mvnw test
+```
+
+The integration tests need a real Postgres with pgvector (there is no in-memory substitute for
+the `vector` type). They use `DATABASE_*` from `.env`, or `TEST_DATABASE_*` if set; a separate
+Neon branch is a good choice. Tests roll back or clean up the rows they create.
+
+## Decisions and known limitations (running log)
+
+Choices made where the spec left room; consolidated in Phase 13.
+
+- **Random UUID primary keys** everywhere, so ids that appear in URLs can't be guessed or
+  enumerated.
+- **Composite foreign keys pin denormalized `organization_id` columns** to their parent row's
+  organization (`chunks` → `documents`, `qa_log` → `assistants`). A chunk can't be stored under a
+  different org than its document, even by a bug in application code.
+- **One assistant per organization** (`assistants.organization_id` is unique). Regenerating the
+  token rotates it in place and sets `regenerated_at`.
+- **Deleting a document removes it for good**, along with its chunks (`ON DELETE CASCADE`);
+  there is no soft-delete flag.
+- **`documents.error_message`** stores why processing failed, so the dashboard can show it.
+- **No approximate vector index yet.** An org holds at most 10 documents × 20 pages, so an exact
+  cosine scan over that org's chunks is fast and has perfect recall. Revisited in Phase 5.
+- **Use Neon's direct endpoint, not the `-pooler` one**, in `DATABASE_URL`: Flyway's migration
+  lock doesn't work reliably through PgBouncer in transaction mode.
+- **Enabling pgvector needs an owner-level role.** Neon's default `neondb_owner` role can run
+  `CREATE EXTENSION vector`. A restricted role can't; in that case enable it once in Neon's SQL
+  Editor and the migration's `IF NOT EXISTS` skips it.
 
 ## Stack
 
-Java 21 · Spring Boot 3 · Neon (PostgreSQL + pgvector) · Apache PDFBox · Amazon Bedrock
-(Titan Text Embeddings v2, Claude) · Easy Rules · React + Vite
+Java 21 · Spring Boot 3.5 · Neon (PostgreSQL + pgvector) · Flyway · Apache PDFBox · Amazon
+Bedrock (Titan Text Embeddings v2, Claude) · Easy Rules · React + Vite

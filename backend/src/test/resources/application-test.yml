@@ -1,0 +1,9 @@
+# Integration tests run against a real Postgres + pgvector (H2 has no vector type).
+# By default they use the same DATABASE_* settings as the app; set TEST_DATABASE_*
+# to point them somewhere else, e.g. a dedicated Neon branch. Tests roll back or
+# clean up the rows they create.
+spring:
+  datasource:
+    url: ${TEST_DATABASE_URL:${DATABASE_URL}}
+    username: ${TEST_DATABASE_USER:${DATABASE_USER}}
+    password: ${TEST_DATABASE_PASSWORD:${DATABASE_PASSWORD}}
