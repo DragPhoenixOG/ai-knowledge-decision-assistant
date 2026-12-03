@@ -111,7 +111,31 @@ acceptance check passes. Notes under each phase record how acceptance was verifi
       right page first); org B's topic and an off-topic question against org A → not relevant
       (≤ 0.13); org B never sees org A's document
     - Owner to calibrate the threshold against real Titan with the preview endpoint
-- [ ] Phase 6 — LLM integration
+- [x] **Phase 6 — LLM integration**
+  - `llm/`: `LlmClient` (`understand`, `generateAnswer`), `BedrockLlmClient` (AWS SDK v2
+    `InvokeModel`, Messages body, `anthropic_version: bedrock-2023-05-31`, reads only `text`
+    blocks, handles `refusal` / `max_tokens`), `DecompositionParser` (defensive, falls back to
+    direct-info), `DecompositionSchema` (structured outputs), `PromptTemplates` loading
+    `resources/prompts/*.txt`
+  - Decomposition JSON: `question_type` (6 types), `intent`, stated `facts`, requested
+    `decisions` from `DecisionCatalog` (`merit_eligibility`, `policy_category`,
+    `scholarship_strength`, implemented in Phase 7)
+  - `/api/ask` now runs token → retrieval → LLM #1 → LLM #2 → references from the citations
+    in the answer; no relevant chunks → "not in the knowledge base" with no LLM call
+  - Bedrock retry: one retry with backoff; failures → `503 LLM_UNAVAILABLE` (generic message)
+  - `BEDROCK_LLM_MODEL_ID` example is now `global.anthropic.claude-haiku-5-5` (Claude 3.5 Haiku
+    is retired; current models need an inference-profile ID)
+  - Acceptance (scratch Postgres; **LLM and embeddings from offline fakes per option B**; owner
+    verifies against real Bedrock):
+    - `AskPipelineIntegrationTest` (3): "What is the attendance policy?" against a real uploaded
+      2-page PDF → `ANSWERED`, reference `Attendance_Policy.pdf` page 2 (the page that holds the
+      answer), `decisionsUsed` empty, decomposition requested no decisions; a question only
+      another org's PDF answers → `NOT_IN_KNOWLEDGE_BASE` with zero LLM calls; model's
+      `NOT_IN_KNOWLEDGE_BASE` reply and an LLM outage → clean 200 / `503 LLM_UNAVAILABLE`
+    - `BedrockLlmClientTest` (3, mocked Bedrock client): exact InvokeModel body (version,
+      max_tokens, system, user message with `<documents>`/`<question>`, JSON schema, no `model`
+      field), thinking blocks skipped, marker / refusal / throttling / truncation / missing model
+      ID handling; `DecompositionParserTest` (3); `CitationsTest` (2). Full suite 36/36
 - [ ] Phase 7 — System 1 decision models (Easy Rules)
 - [ ] Phase 8 — End-to-end pipeline & `/api/ask`
 - [ ] Phase 9 — Frontend

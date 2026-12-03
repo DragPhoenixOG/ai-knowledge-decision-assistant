@@ -11,6 +11,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.assistant.auth.AuthDtos.AuthResponse;
 import com.assistant.auth.AuthDtos.RegisterRequest;
 import com.assistant.auth.AuthService;
+import com.assistant.support.FakeAiConfig;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.LinkedHashMap;
@@ -20,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.ActiveProfiles;
@@ -36,6 +38,7 @@ import org.springframework.transaction.annotation.Transactional;
     "app.api-base-url=https://api.example.test"})
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
+@Import(FakeAiConfig.class)
 @Transactional
 class AssistantIntegrationTest {
 
@@ -88,8 +91,9 @@ class AssistantIntegrationTest {
             mvc.perform(get("/api/public/assistants/" + dead)).andExpect(status().isUnauthorized());
         }
 
-        // New token works; org B's assistant is untouched.
-        ask(newToken, "Hello?").andExpect(status().isOk()).andExpect(jsonPath("$.outcome").value("ANSWERED"));
+        // New token works (this org has no documents yet, so: not in the knowledge base); org B untouched.
+        ask(newToken, "Hello?").andExpect(status().isOk())
+            .andExpect(jsonPath("$.outcome").value("NOT_IN_KNOWLEDGE_BASE"));
         mvc.perform(get("/api/public/assistants/" + newToken))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.organizationName").value("Acme University"));

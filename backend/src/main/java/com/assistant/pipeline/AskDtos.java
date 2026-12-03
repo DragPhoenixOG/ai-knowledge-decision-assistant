@@ -1,5 +1,6 @@
 package com.assistant.pipeline;
 
+import com.assistant.decision.DecisionResult;
 import java.util.List;
 
 /** Request/response bodies for the public POST /api/ask endpoint. */
@@ -17,7 +18,8 @@ public final class AskDtos {
      * @param references     the document pages the answer is based on
      * @param decisionsUsed  results of the System 1 decision rules that took part, if any
      */
-    public record AskResponse(String answer, Outcome outcome, List<Reference> references, List<Object> decisionsUsed) {
+    public record AskResponse(String answer, Outcome outcome, List<Reference> references,
+                              List<DecisionResult> decisionsUsed) {
     }
 
     public enum Outcome {

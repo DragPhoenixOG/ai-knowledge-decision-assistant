@@ -1,0 +1,11 @@
+<documents>
+{{documents}}
+</documents>
+
+<decision_results>
+{{decisions}}
+</decision_results>
+
+<question type="{{question_type}}">
+{{question}}
+</question>

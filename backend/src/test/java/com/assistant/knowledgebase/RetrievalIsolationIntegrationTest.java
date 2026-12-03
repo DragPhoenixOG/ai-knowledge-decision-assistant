@@ -9,7 +9,7 @@ import com.assistant.auth.AuthDtos.AuthResponse;
 import com.assistant.auth.AuthDtos.RegisterRequest;
 import com.assistant.auth.AuthService;
 import com.assistant.support.FakeEmbeddingClient;
-import com.assistant.support.FakeEmbeddingConfig;
+import com.assistant.support.FakeAiConfig;
 import com.assistant.tenant.AssistantService;
 import com.assistant.tenant.ResolvedAssistant;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -35,7 +35,7 @@ import org.springframework.transaction.annotation.Transactional;
 @SpringBootTest(properties = {"app.retrieval.top-k=5", "app.retrieval.min-score=0.20"})
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
-@Import(FakeEmbeddingConfig.class)
+@Import(FakeAiConfig.class)
 @Transactional
 class RetrievalIsolationIntegrationTest {
 

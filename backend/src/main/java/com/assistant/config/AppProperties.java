@@ -24,7 +24,12 @@ public record AppProperties(
     public record Aws(String region, String accessKeyId, String secretAccessKey, String sessionToken) {
     }
 
-    public record Bedrock(String embeddingModelId, String llmModelId) {
+    public record Bedrock(
+        String embeddingModelId,
+        String llmModelId,
+        int llmMaxTokens,
+        String llmEffort,
+        boolean llmStructuredOutput) {
     }
 
     public record Storage(String root) {

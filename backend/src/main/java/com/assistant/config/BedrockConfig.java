@@ -31,10 +31,15 @@ public class BedrockConfig {
             .region(Region.of(props.aws().region()))
             .credentialsProvider(credentialsProvider(props.aws()))
             .overrideConfiguration(o -> o
-                .apiCallAttemptTimeout(Duration.ofSeconds(30))
-                .apiCallTimeout(Duration.ofSeconds(90))
-                // Retries throttling and transient 5xx with exponential backoff.
-                .retryStrategy(AwsRetryStrategy.standardRetryStrategy()))
+                // An answer-generation call can take tens of seconds on a large context.
+                .apiCallAttemptTimeout(Duration.ofSeconds(60))
+                .apiCallTimeout(Duration.ofSeconds(130))
+                // Throttling, timeouts and transient 5xx are retried once, after an
+                // exponential backoff with jitter; anything else fails at once. The caller
+                // then turns the failure into a clear error (LLM_UNAVAILABLE / FAILED doc).
+                .retryStrategy(AwsRetryStrategy.standardRetryStrategy().toBuilder()
+                    .maxAttempts(2)
+                    .build()))
             .build();
     }
 

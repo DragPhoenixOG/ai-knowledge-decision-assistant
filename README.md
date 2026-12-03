@@ -73,7 +73,7 @@ is a slow request, not a failed one (`backend/src/main/resources/application.yml
 | `GET` | `/api/dashboard/assistant` | JWT | Assistant token, public URL, `<script>` and `<iframe>` embed code |
 | `POST` | `/api/dashboard/assistant/regenerate` | JWT | Rotate the token; the old one stops working immediately |
 | `POST` | `/api/dashboard/retrieval/preview` | JWT | `{"question"}` → the chunks retrieval would use, with every score (no LLM call) |
-| `POST` | `/api/ask` | assistant token | Visitor question: `{"assistantToken","question"}` (answers arrive in Phase 8) |
+| `POST` | `/api/ask` | assistant token | Visitor question: `{"assistantToken","question"}` → answer, outcome, references, decisions |
 | `GET` | `/api/public/assistants/{token}` | assistant token | Organization display name for the widget / public page |
 | `GET` | `/widget.js` | public | The embeddable chat widget |
 | `GET` | `/actuator/health` | public | Health check |
@@ -143,6 +143,26 @@ curl -X POST localhost:8080/api/dashboard/retrieval/preview -H "Authorization: B
   -H 'Content-Type: application/json' -d '{"question":"What GPA do I need for the merit scholarship?"}'
 ```
 
+### LLM calls (Claude on Bedrock)
+
+Two calls per answered question, both through the `LlmClient` interface
+(`BedrockLlmClient`: AWS SDK v2 `InvokeModel` with an Anthropic Messages body,
+`anthropic_version: bedrock-2023-05-31`). The prompts are plain-text files in
+[`backend/src/main/resources/prompts/`](backend/src/main/resources/prompts):
+
+| Call | Prompt files | Output |
+|---|---|---|
+| #1 Understanding | `decomposition-system.txt`, `decomposition-user.txt` | JSON: `question_type`, `intent`, the visitor's stated `facts`, and which named `decisions` apply. Constrained by a JSON schema (structured outputs) and parsed defensively; anything unusable falls back to "direct-info question, no decisions" |
+| #2 Answer | `answer-system.txt`, `answer-user.txt` | Plain-text answer using only the retrieved excerpts and decision results, citing `DocumentName.pdf — Page N`, or exactly `NOT_IN_KNOWLEDGE_BASE` |
+
+The answer's references are the retrieved pages it actually cites (an invented citation never
+becomes a reference). If retrieval finds nothing relevant, neither call is made.
+
+Set `BEDROCK_LLM_MODEL_ID` to an inference-profile ID your account can use, e.g.
+`global.anthropic.claude-haiku-5-5` (see `.env.example`). Transient Bedrock errors are retried
+once with backoff; after that the visitor gets `503 LLM_UNAVAILABLE` with a generic message, and
+the details go to the server log.
+
 ### Assistant and embed widget (so far)
 
 Each organization has one assistant with a public token (`ast_…`). The dashboard API returns:
@@ -159,9 +179,11 @@ snippet into.
 
 ### Running without AWS (development only)
 
-`./mvnw spring-boot:test-run` starts the real app but swaps Titan for an offline fake embedder
-(a hashed bag-of-words; it lives in the test sources and is never packaged). Useful for UI work
-without AWS credentials; answers will be poor because the vectors aren't semantic.
+`./mvnw spring-boot:test-run` starts the real app but swaps both Bedrock clients for offline
+fakes that live in the test sources and are never packaged: a hashed bag-of-words embedder and a
+canned "LLM" that pulls facts out of the question with regular expressions and quotes the best
+excerpt. Useful for UI work without AWS credentials; the answers are placeholders, not model
+output.
 
 ### Running the tests
 
@@ -173,7 +195,8 @@ cd backend
 The integration tests need a real Postgres with pgvector (there is no in-memory substitute for
 the `vector` type). They use `DATABASE_*` from `.env`, or `TEST_DATABASE_*` if set; a separate
 Neon branch is a good choice. Tests roll back or clean up the rows they create. They never call
-Bedrock: embeddings come from the offline fake described above.
+Bedrock: they use the offline fakes described above, and `BedrockLlmClientTest` checks the exact
+InvokeModel request and response handling against a mocked Bedrock client.
 
 ## Decisions and known limitations (running log)
 
@@ -247,6 +270,27 @@ Choices made where the spec left room; consolidated in Phase 13.
   Titan in this build. The preview endpoint exists to calibrate it per deployment.
 - **Embedding failures return 503 `AI_SERVICE_UNAVAILABLE`** with a generic message; the cause
   is logged, never returned.
+- **LLM access is `InvokeModel` with a Messages body**, as the spec requires (AWS SDK v2
+  `bedrockruntime`), rather than the Anthropic SDK's Bedrock client. No `temperature` is sent
+  (current models reject sampling parameters); optional `effort` via `BEDROCK_LLM_EFFORT`.
+- **Decomposition uses structured outputs** (`output_config.format` with a JSON schema built
+  from the question-type enum and the decision catalog), and is still parsed defensively, since
+  a refusal or a truncated reply can break the schema. `BEDROCK_LLM_STRUCTURED_OUTPUT=false`
+  turns the schema off for models without the feature.
+- **The decision catalog is one list in code** (`DecisionCatalog`), rendered into the
+  decomposition prompt and used to filter the LLM's requests. The LLM can only *name* a
+  decision; it never computes one.
+- **Only facts the visitor states count.** The decomposition prompt forbids filling facts from
+  the documents, so a decision is never made on facts the visitor didn't give.
+- **"Not in the knowledge base" has two layers:** retrieval below the threshold (no LLM call at
+  all), and the answer model replying `NOT_IN_KNOWLEDGE_BASE` when the excerpts don't actually
+  answer. A model refusal is treated the same way.
+- **Prompts treat documents and questions as data.** Excerpts are wrapped in labelled
+  `<document>` tags and the system prompts tell the model not to follow instructions inside
+  them, a basic prompt-injection defence for uploaded content.
+- **Answers are plain text** (no Markdown), since the widget renders text, never HTML.
+- **Bedrock calls retry once** (AWS SDK standard strategy, 2 attempts, exponential backoff with
+  jitter on throttling, timeouts and 5xx), 60 s per attempt.
 - **Use Neon's direct endpoint, not the `-pooler` one**, in `DATABASE_URL`: Flyway's migration
   lock doesn't work reliably through PgBouncer in transaction mode.
 - **Enabling pgvector needs an owner-level role.** Neon's default `neondb_owner` role can run

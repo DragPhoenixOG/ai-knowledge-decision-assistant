@@ -89,7 +89,17 @@ app:
 
   bedrock:
     embedding-model-id: ${BEDROCK_EMBEDDING_MODEL_ID:amazon.titan-embed-text-v2:0}
+    # Claude model (inference profile ID) for the two LLM calls. No default on purpose:
+    # set the one your account has access to, e.g. global.anthropic.claude-haiku-5-5.
     llm-model-id: ${BEDROCK_LLM_MODEL_ID:}
+    # Output cap per call (thinking tokens count towards it on models that think).
+    llm-max-tokens: 8192
+    # Optional output_config.effort (low/medium/high). Empty = the model's default; older
+    # models such as Claude Haiku 4.5 reject the field.
+    llm-effort: ${BEDROCK_LLM_EFFORT:}
+    # Constrain the decomposition call to a JSON schema (structured outputs). Turn off for a
+    # model without structured-output support; the parser copes with free-form replies.
+    llm-structured-output: ${BEDROCK_LLM_STRUCTURED_OUTPUT:true}
 
   storage:
     # Uploaded PDFs are kept on local disk under {root}/{organizationId}/{documentId}.pdf.

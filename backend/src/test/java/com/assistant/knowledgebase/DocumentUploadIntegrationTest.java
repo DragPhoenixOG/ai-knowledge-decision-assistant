@@ -11,7 +11,7 @@ import com.assistant.auth.AuthDtos.AuthResponse;
 import com.assistant.auth.AuthDtos.RegisterRequest;
 import com.assistant.auth.AuthService;
 import com.assistant.support.FakeEmbeddingClient;
-import com.assistant.support.FakeEmbeddingConfig;
+import com.assistant.support.FakeAiConfig;
 import com.assistant.support.TestPdfs;
 import com.assistant.tenant.OrganizationRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -46,7 +46,7 @@ import org.springframework.test.web.servlet.ResultActions;
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
-@Import(FakeEmbeddingConfig.class)
+@Import(FakeAiConfig.class)
 class DocumentUploadIntegrationTest {
 
     private static final Path STORAGE_ROOT = createTempDir();

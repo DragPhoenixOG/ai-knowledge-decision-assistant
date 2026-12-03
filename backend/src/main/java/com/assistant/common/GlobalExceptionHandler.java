@@ -2,6 +2,7 @@ package com.assistant.common;
 
 import com.assistant.config.AppProperties;
 import com.assistant.knowledgebase.EmbeddingException;
+import com.assistant.llm.LlmException;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -103,6 +104,14 @@ public class GlobalExceptionHandler {
         log.error("Embedding service failure", e);
         return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(new ApiError("AI_SERVICE_UNAVAILABLE",
             "The AI service is temporarily unavailable. Please try again shortly."));
+    }
+
+    /** Bedrock LLM failure after the SDK's retry. Details are logged, never returned. */
+    @ExceptionHandler(LlmException.class)
+    ResponseEntity<ApiError> handleLlm(LlmException e) {
+        log.error("LLM service failure", e);
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(new ApiError("LLM_UNAVAILABLE",
+            "The assistant is temporarily unavailable. Please try again in a moment."));
     }
 
     @ExceptionHandler(Exception.class)
