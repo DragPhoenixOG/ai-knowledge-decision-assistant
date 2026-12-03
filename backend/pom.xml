@@ -21,6 +21,7 @@
         <java.version>21</java.version>
         <aws-sdk.version>2.59.16</aws-sdk.version>
         <pdfbox.version>3.0.8</pdfbox.version>
+        <easy-rules.version>4.1.0</easy-rules.version>
     </properties>
 
     <dependencyManagement>
@@ -85,6 +86,12 @@
         </dependency>
 
         <!-- PDF text + page extraction -->
+        <!-- System 1 decision layer: deterministic rules, no LLM -->
+        <dependency>
+            <groupId>org.jeasy</groupId>
+            <artifactId>easy-rules-core</artifactId>
+            <version>${easy-rules.version}</version>
+        </dependency>
         <dependency>
             <groupId>org.apache.pdfbox</groupId>
             <artifactId>pdfbox</artifactId>

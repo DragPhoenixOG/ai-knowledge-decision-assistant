@@ -136,7 +136,25 @@ acceptance check passes. Notes under each phase record how acceptance was verifi
       max_tokens, system, user message with `<documents>`/`<question>`, JSON schema, no `model`
       field), thinking blocks skipped, marker / refusal / throttling / truncation / missing model
       ID handling; `DecompositionParserTest` (3); `CitationsTest` (2). Full suite 36/36
-- [ ] Phase 7 — System 1 decision models (Easy Rules)
+- [x] **Phase 7 — System 1 decision models (Easy Rules)**
+  - `org.jeasy:easy-rules-core` 4.1.0; `decision/` package: `DecisionFacts` (LLM JSON facts →
+    typed, validated Easy Rules `Facts`), `DecisionRule` + three implementations, each a
+    prioritised set of Easy Rules `Rule`s fired with skip-on-first-applied:
+    - BOOLEAN `MeritScholarshipEligibilityRule`: `year >= 2 && gpa >= 7.5 && !conflicting`
+    - CHOICE `PolicyCategoryRule`: DISCIPLINARY > FINANCIAL > ACADEMIC > GENERAL by topic keywords
+    - SCORE `ScholarshipStrengthScoreRule`: GPA 50% / year 20% / extracurricular 30% (constants)
+  - `DecisionOrchestrator`: one `CompletableFuture` per requested decision on a dedicated pool,
+    per-decision `Facts`, 2 s timeout, failures isolated as `ERROR` results; startup check that
+    the rule beans match `DecisionCatalog`
+  - Acceptance (plain unit tests, no Spring, no LLM, no network):
+    - `DecisionOrchestratorTest` (3): scholarship example (year 3, GPA 8.2, sports scholarship)
+      → BOOLEAN `false`, CHOICE `FINANCIAL`, SCORE `66`, measured under 50 ms (≈0.6 ms warm);
+      three 300 ms rules finish in ≈316 ms on 3 threads (sequential would be ≥ 900 ms); a rule
+      whose condition throws → `ERROR` for that decision only, catch-all rule didn't answer in
+      its place; no decisions requested → nothing runs
+    - Rule tests against facts: `MeritScholarshipEligibilityRuleTest` (3: exact thresholds,
+      sports-scholarship conflict, missing / 4-point-scale GPA), `PolicyCategoryRuleTest` (2),
+      `ScholarshipStrengthScoreRuleTest` (2). Full suite 46/46
 - [ ] Phase 8 — End-to-end pipeline & `/api/ask`
 - [ ] Phase 9 — Frontend
 - [ ] Phase 10 — Error handling

@@ -15,6 +15,7 @@ import java.util.Map;
  * @param reason       human-readable explanation of how the value was reached
  * @param factsUsed    the fact values the rule read
  * @param missingFacts facts the rule needed but the visitor didn't state
+ * @param rule         the Easy Rules rule that fired, e.g. {@code merit_eligibility.not_eligible}
  */
 public record DecisionResult(
     String name,
@@ -23,7 +24,8 @@ public record DecisionResult(
     Object value,
     String reason,
     Map<String, Object> factsUsed,
-    List<String> missingFacts) {
+    List<String> missingFacts,
+    String rule) {
 
     public enum Status {
         /** The rule produced a value. */

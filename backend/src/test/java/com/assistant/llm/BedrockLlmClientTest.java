@@ -72,7 +72,8 @@ class BedrockLlmClientTest {
         LlmClient llm = client(false);
         Decomposition decomposition = Decomposition.fallback("test");
         List<DecisionResult> decisions = List.of(new DecisionResult("merit_eligibility", DecisionType.BOOLEAN,
-            DecisionResult.Status.DECIDED, false, "Holds a sports scholarship", Map.of(), List.of()));
+            DecisionResult.Status.DECIDED, false, "Holds a sports scholarship", Map.of(), List.of(),
+            "merit_eligibility.not_eligible"));
 
         reply(text("  You are not eligible (Scholarship_Rules.pdf — Page 1).  ", "end_turn"));
         assertThat(llm.generateAnswer("Am I eligible?", decomposition, decisions, CHUNKS))

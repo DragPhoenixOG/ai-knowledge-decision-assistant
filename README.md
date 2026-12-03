@@ -163,6 +163,34 @@ Set `BEDROCK_LLM_MODEL_ID` to an inference-profile ID your account can use, e.g.
 once with backoff; after that the visitor gets `503 LLM_UNAVAILABLE` with a generic message, and
 the details go to the server log.
 
+### System 1 decisions (Easy Rules)
+
+Structured decisions are **not** LLM calls. The LLM's decomposition only *names* the decisions
+a question needs and extracts the facts the visitor stated; plain Java rules on
+[Easy Rules](https://github.com/j-easy/easy-rules) compute them, in parallel, in under a
+millisecond.
+
+| Decision | Type | Rule class | Logic |
+|---|---|---|---|
+| `merit_eligibility` | BOOLEAN | `MeritScholarshipEligibilityRule` | eligible only if `year >= 2 && gpa >= 7.5 && !hasConflictingScholarship` (Sports Scholarship or another university-funded one) |
+| `policy_category` | CHOICE | `PolicyCategoryRule` | one of `DISCIPLINARY` > `FINANCIAL` > `ACADEMIC` > `GENERAL`, the first whose keyword list matches a topic |
+| `scholarship_strength` | SCORE | `ScholarshipStrengthScoreRule` | 0–100 = 50% GPA (gpa/10) + 20% year (min(year,4)/4) + 30% extracurricular (min(n,3)/3); 75+ strong, 50+ moderate |
+
+Each decision is a few prioritised Easy Rules `Rule`s (for example
+`merit_eligibility.missing_facts` → `.eligible` → `.not_eligible`); the engine fires the first
+whose condition holds. Every result records its status (`DECIDED`, `INSUFFICIENT_FACTS` when a
+required fact wasn't stated, or `ERROR`), value, reason, the facts it read and the rule that
+fired. `DecisionFacts` turns the LLM's untyped JSON facts into typed Easy Rules `Facts`,
+dropping values of the wrong type or range rather than guessing; a GPA on another scale is
+rejected with a note, not converted.
+
+`DecisionOrchestrator` runs the requested decisions as separate `CompletableFuture`s on its own
+thread pool (they're independent: each reads only facts, never another decision's output), each
+with its own `Facts`. A rule that throws or hangs (2 s timeout) becomes an `ERROR` result for
+that decision alone. The scholarship example (year 3, GPA 8.2, holds a sports scholarship) gives
+`merit_eligibility = false`, `policy_category = FINANCIAL`, `scholarship_strength = 66` in about
+0.6 ms once warm.
+
 ### Assistant and embed widget (so far)
 
 Each organization has one assistant with a public token (`ast_…`). The dashboard API returns:
@@ -291,6 +319,18 @@ Choices made where the spec left room; consolidated in Phase 13.
 - **Answers are plain text** (no Markdown), since the widget renders text, never HTML.
 - **Bedrock calls retry once** (AWS SDK standard strategy, 2 attempts, exponential backoff with
   jitter on throttling, timeouts and 5xx), 60 s per attempt.
+- **Each System 1 decision is a prioritised rule set** with "fire the first applicable rule"
+  semantics, which makes the decision table explicit (missing facts → specific outcomes →
+  catch-all) and lets each result say which rule fired.
+- **Missing facts are reported, not assumed**, except one documented default: a scholarship the
+  visitor doesn't mention counts as not held, and the reason says "assumed none". The strength
+  score counts a Sports Scholarship as one extracurricular activity.
+- **Easy Rules swallows rule exceptions** (logs and moves on to the next rule). A rule listener
+  records them and an error is final for that evaluation, so a crashing condition can't fall
+  through to the catch-all rule and produce a confident wrong answer.
+- **The decision rules encode the sample university's policy** (thresholds mirror
+  `Scholarship_Rules.pdf` in the test data) and apply to every organization. A production
+  version would store rule parameters per organization.
 - **Use Neon's direct endpoint, not the `-pooler` one**, in `DATABASE_URL`: Flyway's migration
   lock doesn't work reliably through PgBouncer in transaction mode.
 - **Enabling pgvector needs an owner-level role.** Neon's default `neondb_owner` role can run
@@ -300,4 +340,4 @@ Choices made where the spec left room; consolidated in Phase 13.
 ## Stack
 
 Java 21 · Spring Boot 3.5 · Neon (PostgreSQL + pgvector) · Flyway · Apache PDFBox · Amazon
-Bedrock (Titan Text Embeddings v2, Claude) · Easy Rules · React + Vite
+Bedrock (Titan Text Embeddings v2, Claude) · Easy Rules 4.1 · React + Vite
