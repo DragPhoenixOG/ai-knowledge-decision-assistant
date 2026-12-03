@@ -445,7 +445,7 @@ Choices made where the spec left room; consolidated in Phase 13.
   `CREATE EXTENSION vector`. A restricted role can't; in that case enable it once in Neon's SQL
   Editor and the migration's `IF NOT EXISTS` skips it.
 
-## Stack Used
+## Stack
 
 Java 21 · Spring Boot 3.5 · Neon (PostgreSQL + pgvector) · Flyway · Apache PDFBox · Amazon
 Bedrock (Titan Text Embeddings v2, Claude) · Easy Rules 4.1 · React + Vite
