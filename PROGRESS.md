@@ -93,7 +93,24 @@ acceptance check passes. Notes under each phase record how acceptance was verifi
       not-in-knowledge-base style render correctly (stubbed responses); panel fits a 390 px phone
     - Dashboard UI for the snippet and the `/assistant/{token}` iframe page come with the React
       app in Phase 9
-- [ ] Phase 5 — Retrieval
+- [x] **Phase 5 — Retrieval**
+  - `RetrievalService`: hybrid search in one SQL statement: pgvector cosine similarity
+    (0.7) + Postgres full-text `ts_rank_cd` over OR-ed `plainto_tsquery` terms (0.3); top-k 5;
+    below min score 0.20 → flagged not relevant. Org filter on both `chunks` and `documents`
+    inside the query; READY documents only; exact scan (no ANN index needed at this size)
+  - `POST /api/dashboard/retrieval/preview` shows candidates and scores for threshold
+    calibration; `RETRIEVAL_TOP_K` / `RETRIEVAL_MIN_SCORE` overrides
+  - Embedding failures → 503 `AI_SERVICE_UNAVAILABLE`
+  - Acceptance (scratch Postgres; offline fake embedder per option B):
+    - `RetrievalIsolationIntegrationTest` (3) passes: search via org A's assistant token returns
+      only org A's chunks even when org B holds a closer match (and vice versa, also through the
+      preview endpoint with org B's JWT); off-topic and other-org questions → not relevant,
+      no chunks; top-k = 5, best first, keyword score only on term-matching chunks. Full suite
+      25/25
+    - Running app: two orgs with real PDFs; preview for org A's own topic → relevant (0.43, the
+      right page first); org B's topic and an off-topic question against org A → not relevant
+      (≤ 0.13); org B never sees org A's document
+    - Owner to calibrate the threshold against real Titan with the preview endpoint
 - [ ] Phase 6 — LLM integration
 - [ ] Phase 7 — System 1 decision models (Easy Rules)
 - [ ] Phase 8 — End-to-end pipeline & `/api/ask`

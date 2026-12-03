@@ -1,6 +1,7 @@
 package com.assistant.common;
 
 import com.assistant.config.AppProperties;
+import com.assistant.knowledgebase.EmbeddingException;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -94,6 +95,14 @@ public class GlobalExceptionHandler {
     ResponseEntity<ApiError> handleMethod(HttpRequestMethodNotSupportedException e) {
         return ResponseEntity.status(HttpStatus.METHOD_NOT_ALLOWED)
             .body(new ApiError("METHOD_NOT_ALLOWED", "HTTP method " + e.getMethod() + " is not supported here."));
+    }
+
+    /** Bedrock embedding failure (outage, throttling, credentials). Details are logged, never returned. */
+    @ExceptionHandler(EmbeddingException.class)
+    ResponseEntity<ApiError> handleEmbedding(EmbeddingException e) {
+        log.error("Embedding service failure", e);
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(new ApiError("AI_SERVICE_UNAVAILABLE",
+            "The AI service is temporarily unavailable. Please try again shortly."));
     }
 
     @ExceptionHandler(Exception.class)

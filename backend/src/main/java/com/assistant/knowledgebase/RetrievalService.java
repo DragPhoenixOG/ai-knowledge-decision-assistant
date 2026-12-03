@@ -1,0 +1,114 @@
+package com.assistant.knowledgebase;
+
+import com.assistant.config.AppProperties;
+import java.util.List;
+import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.stereotype.Service;
+
+/**
+ * Hybrid retrieval over one organization's chunks.
+ *
+ * <ol>
+ *   <li>Embed the question with the same model as the chunks (Titan v2).</li>
+ *   <li>Vector similarity: pgvector cosine distance ({@code <=>}), turned into a similarity
+ *       ({@code 1 - distance}).</li>
+ *   <li>Keyword relevance: Postgres full-text search. The question goes through
+ *       {@code plainto_tsquery} (stemming, stop words), and its terms are then OR-ed instead
+ *       of AND-ed, so a chunk matching some of the terms still scores. Ranked with
+ *       {@code ts_rank_cd(..., 32)}, which scales the rank into [0, 1).</li>
+ *   <li>Hybrid score = 0.7 × vector + 0.3 × keyword (configurable); top-k (default 5).</li>
+ *   <li>If the best score is below the minimum (default 0.20), the result is flagged as
+ *       not relevant, and the pipeline answers "not in the knowledge base".</li>
+ * </ol>
+ *
+ * <p><b>Tenant isolation is enforced inside the SQL</b>: the {@code WHERE} clause filters both
+ * {@code chunks.organization_id} and {@code documents.organization_id}, so another
+ * organization's rows are never read, let alone returned. Nothing is filtered afterwards in
+ * Java. Only READY documents are searched.
+ *
+ * <p>Every chunk of the organization is scored (no approximate index): an organization holds at
+ * most 10 documents x 20 pages, so this exact scan is fast and never misses a match.
+ */
+@Service
+public class RetrievalService {
+
+    private static final Logger log = LoggerFactory.getLogger(RetrievalService.class);
+
+    static final String SEARCH_SQL = """
+        WITH query AS (
+            SELECT CAST(:embedding AS vector) AS embedding,
+                   to_tsquery('english',
+                       replace(plainto_tsquery('english', :question)::text, ' & ', ' | ')) AS terms
+        ),
+        scored AS (
+            SELECT c.id, c.document_id, d.filename, c.page_number, c.chunk_text,
+                   1 - (c.embedding <=> query.embedding)       AS vector_score,
+                   ts_rank_cd(c.text_search, query.terms, 32)  AS keyword_score
+              FROM chunks c
+              JOIN documents d ON d.id = c.document_id
+             CROSS JOIN query
+             WHERE c.organization_id = :organizationId
+               AND d.organization_id = :organizationId
+               AND d.status = 'READY'
+        )
+        SELECT id, document_id, filename, page_number, chunk_text, vector_score, keyword_score,
+               :vectorWeight * vector_score + :keywordWeight * keyword_score AS score
+          FROM scored
+         ORDER BY score DESC, id
+         LIMIT :topK
+        """;
+
+    private final EmbeddingClient embeddingClient;
+    private final NamedParameterJdbcTemplate jdbc;
+    private final AppProperties.Retrieval settings;
+
+    public RetrievalService(EmbeddingClient embeddingClient, NamedParameterJdbcTemplate jdbc, AppProperties props) {
+        this.embeddingClient = embeddingClient;
+        this.jdbc = jdbc;
+        this.settings = props.retrieval();
+    }
+
+    public RetrievalResult search(UUID organizationId, String question) {
+        float[] queryEmbedding = embeddingClient.embed(question).vector();
+
+        MapSqlParameterSource params = new MapSqlParameterSource()
+            .addValue("organizationId", organizationId)
+            .addValue("embedding", toVectorLiteral(queryEmbedding))
+            .addValue("question", question)
+            .addValue("vectorWeight", settings.vectorWeight())
+            .addValue("keywordWeight", settings.keywordWeight())
+            .addValue("topK", settings.topK());
+
+        List<RetrievedChunk> chunks = jdbc.query(SEARCH_SQL, params, (rs, i) -> new RetrievedChunk(
+            rs.getObject("id", UUID.class),
+            rs.getObject("document_id", UUID.class),
+            rs.getString("filename"),
+            rs.getInt("page_number"),
+            rs.getString("chunk_text"),
+            rs.getDouble("vector_score"),
+            rs.getDouble("keyword_score"),
+            rs.getDouble("score")));
+
+        double topScore = chunks.isEmpty() ? 0 : chunks.get(0).score();
+        boolean relevant = !chunks.isEmpty() && topScore >= settings.minScore();
+        log.debug("Retrieval for org {}: {} candidates, top score {} (min {}), relevant={}",
+            organizationId, chunks.size(), topScore, settings.minScore(), relevant);
+        return new RetrievalResult(chunks, relevant, topScore, settings.minScore());
+    }
+
+    /** pgvector's text input format: {@code [0.1,0.2,...]}. */
+    static String toVectorLiteral(float[] vector) {
+        StringBuilder literal = new StringBuilder(vector.length * 12).append('[');
+        for (int i = 0; i < vector.length; i++) {
+            if (i > 0) {
+                literal.append(',');
+            }
+            literal.append(vector[i]);
+        }
+        return literal.append(']').toString();
+    }
+}

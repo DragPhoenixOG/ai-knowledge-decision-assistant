@@ -15,6 +15,7 @@ public record AppProperties(
     Storage storage,
     KnowledgeBase knowledgeBase,
     Ask ask,
+    Retrieval retrieval,
     Chunking chunking) {
 
     public record Jwt(String secret, Duration ttl, String issuer) {
@@ -38,6 +39,9 @@ public record AppProperties(
     }
 
     public record Ask(int maxQuestionLength) {
+    }
+
+    public record Retrieval(int topK, double vectorWeight, double keywordWeight, double minScore) {
     }
 
     public record Chunking(int targetTokens, int minTokens, int maxTokens, double overlapRatio) {

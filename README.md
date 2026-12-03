@@ -72,6 +72,7 @@ is a slow request, not a failed one (`backend/src/main/resources/application.yml
 | `DELETE` | `/api/dashboard/documents/{id}` | JWT | Delete a document, its chunks and its stored file |
 | `GET` | `/api/dashboard/assistant` | JWT | Assistant token, public URL, `<script>` and `<iframe>` embed code |
 | `POST` | `/api/dashboard/assistant/regenerate` | JWT | Rotate the token; the old one stops working immediately |
+| `POST` | `/api/dashboard/retrieval/preview` | JWT | `{"question"}` → the chunks retrieval would use, with every score (no LLM call) |
 | `POST` | `/api/ask` | assistant token | Visitor question: `{"assistantToken","question"}` (answers arrive in Phase 8) |
 | `GET` | `/api/public/assistants/{token}` | assistant token | Organization display name for the widget / public page |
 | `GET` | `/widget.js` | public | The embeddable chat widget |
@@ -112,6 +113,35 @@ never span two pages, so each one cites one exact page.
 
 The AWS identity needs `bedrock:InvokeModel` on the Titan embedding model, with model access
 enabled for it in the Bedrock console.
+
+### Retrieval
+
+Each question is answered from the asking organization's chunks only, found by **hybrid search**:
+
+| Signal | How | Range |
+|---|---|---|
+| Vector similarity | Question embedded with Titan v2; `1 - (embedding <=> question)` (pgvector cosine distance) | −1…1, in practice 0…1 |
+| Keyword relevance | Postgres full-text search: the question through `plainto_tsquery('english')` (stemming, stop words), its terms OR-ed so partial matches count, ranked by `ts_rank_cd(…, 32)` | 0…1 |
+| **Hybrid score** | **0.7 × vector + 0.3 × keyword** | |
+
+The top 5 chunks by hybrid score go to the LLM. If the best one scores below **0.20**, the
+question is treated as not covered by the knowledge base, and the LLM isn't asked to answer
+(the LLM can still decline in Phase 8 when the chunks don't actually contain the answer).
+
+The organization filter is inside the SQL (`chunks.organization_id` **and**
+`documents.organization_id` = the org resolved from the assistant token or JWT), so another
+org's rows are never read. Only `READY` documents are searched.
+
+`RETRIEVAL_TOP_K` and `RETRIEVAL_MIN_SCORE` override the defaults. **Calibrate the threshold
+with your real documents**: `POST /api/dashboard/retrieval/preview` shows every score for a
+question. Titan's similarity range differs from the offline fake embedder's, so 0.20 is a
+starting point, not a measured value. Typically, questions your documents answer should land
+well above the threshold and unrelated ones well below.
+
+```bash
+curl -X POST localhost:8080/api/dashboard/retrieval/preview -H "Authorization: Bearer $JWT" \
+  -H 'Content-Type: application/json' -d '{"question":"What GPA do I need for the merit scholarship?"}'
+```
 
 ### Assistant and embed widget (so far)
 
@@ -159,8 +189,10 @@ Choices made where the spec left room; consolidated in Phase 13.
 - **Deleting a document removes it for good**, along with its chunks (`ON DELETE CASCADE`);
   there is no soft-delete flag.
 - **`documents.error_message`** stores why processing failed, so the dashboard can show it.
-- **No approximate vector index yet.** An org holds at most 10 documents × 20 pages, so an exact
-  cosine scan over that org's chunks is fast and has perfect recall. Revisited in Phase 5.
+- **No approximate vector index.** An org holds at most 10 documents × 20 pages (a few hundred
+  chunks), so retrieval scores every one of that org's chunks exactly: fast, and nothing is
+  missed. At larger scale: an HNSW index plus pgvector ≥ 0.8 iterative index scans, so the
+  per-org filter doesn't starve the index of results.
 - **JWTs use Spring Security's built-in support** (`oauth2-resource-server`, HS256 with
   `JWT_SECRET`) rather than a hand-written filter. Claims: `sub` = organization id, `email`,
   `iss`, 24 h expiry. The app refuses to start if `JWT_SECRET` is shorter than 32 bytes.
@@ -180,8 +212,7 @@ Choices made where the spec left room; consolidated in Phase 13.
   the cost is that a section running across a page break is split (overlap doesn't cross pages).
 - **Token counts are estimated as characters / 4** while chunking; once embedded, Titan's own
   `inputTextTokenCount` is stored in `chunks.token_count`.
-- **No vector index for now (see above); embeddings are normalised** (`normalize: true`), which
-  suits cosine distance.
+- **Embeddings are normalised** (`normalize: true`), which suits cosine distance.
 - **Processing is synchronous** within the upload request (MVP). Embedding calls run 4 at a
   time; DB transactions are kept short and never wait on Bedrock. Production would use a queue
   and a worker.
@@ -208,6 +239,14 @@ Choices made where the spec left room; consolidated in Phase 13.
   widget can style "not found" as a neutral answer rather than an error. Until Phase 8 the endpoint
   validates the token and question for real but returns a fixed connection message.
 - **Questions are limited to 1,000 characters** (`QUESTION_TOO_LONG`).
+- **Hybrid retrieval weights: 0.7 vector / 0.3 keyword.** Vectors carry meaning (paraphrases,
+  synonyms); keywords rescue exact terms embeddings blur, such as policy names, codes and
+  numbers. The keyword query ORs the question's terms: AND-ing them (plain `plainto_tsquery`)
+  would score 0 for any chunk missing a single word.
+- **The relevance threshold (0.20) is a configurable starting point**, not calibrated against
+  Titan in this build. The preview endpoint exists to calibrate it per deployment.
+- **Embedding failures return 503 `AI_SERVICE_UNAVAILABLE`** with a generic message; the cause
+  is logged, never returned.
 - **Use Neon's direct endpoint, not the `-pooler` one**, in `DATABASE_URL`: Flyway's migration
   lock doesn't work reliably through PgBouncer in transaction mode.
 - **Enabling pgvector needs an owner-level role.** Neon's default `neondb_owner` role can run

@@ -108,6 +108,16 @@ app:
   ask:
     max-question-length: 1000
 
+  retrieval:
+    # Chunks passed on to the LLM per question.
+    top-k: ${RETRIEVAL_TOP_K:5}
+    # Hybrid score = vector-weight * cosine similarity + keyword-weight * full-text rank.
+    vector-weight: 0.7
+    keyword-weight: 0.3
+    # If the best chunk scores below this, the question is treated as not covered by the
+    # knowledge base. Check real scores with POST /api/dashboard/retrieval/preview.
+    min-score: ${RETRIEVAL_MIN_SCORE:0.20}
+
   chunking:
     # Token counts are estimated as characters / 4 before embedding.
     target-tokens: 400
