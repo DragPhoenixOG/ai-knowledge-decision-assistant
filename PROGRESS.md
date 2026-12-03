@@ -214,7 +214,43 @@ acceptance check passes. Notes under each phase record how acceptance was verifi
       message; logout and the protected-route redirect. No page errors
     - `npm run build` (strict TypeScript) passes; backend `AskPipelineIntegrationTest` (6) adds
       usage-endpoint isolation between two organizations
-- [ ] Phase 10 — Error handling
+- [x] **Phase 10 — Error handling**
+  - Most handling already existed from earlier phases (one `@RestControllerAdvice`, the
+    `{"error","message"}` shape, upload validation, `FAILED` documents with reasons, per-rule
+    error results). This phase closed the gaps and proved each case:
+    - Bedrock timeouts are configurable (`BEDROCK_ATTEMPT_TIMEOUT` 60 s, `BEDROCK_CALL_TIMEOUT`
+      130 s, retry included); the client setup is one `BedrockConfig.configure(...)` shared by
+      production and tests
+    - A Titan failure while embedding the visitor's question is now `503 LLM_UNAVAILABLE` (was
+      `AI_SERVICE_UNAVAILABLE`): one code for "the assistant is unavailable"
+    - Database unreachable (`CannotCreateTransactionException`, `DataAccessResourceFailureException`)
+      → `503 SERVICE_UNAVAILABLE` instead of a generic 500
+    - `docs/error-handling.md`: every code, how to trigger it, which test covers it
+    - `scripts/error-checklist.sh`: the checklist against a live backend (bash + curl; builds its
+      own test PDFs), plus `--bedrock-down` for the Bedrock failure cases
+  - Acceptance:
+    - `ErrorHandlingChecklistIntegrationTest` (9): each spec item in order, asserting status,
+      code and a body of exactly `error` + `message`; "no relevant knowledge" is a 200 with no
+      `error` field; a `policy_category` rule broken inside the running app (Mockito spy) gives
+      that decision `ERROR` while the other two are decided and the answer is still written; a
+      document left `PROCESSING` is failed by the sweeper with a reason
+    - `BedrockFaultsIntegrationTest` (9): the real AWS SDK client with production retry/timeout
+      settings against a local Bedrock stub. Throttled once → answered (3 Claude requests);
+      throttled or 5xx twice → 503 after exactly 2 attempts, audited as `FAILED`; 403
+      `AccessDeniedException` → 1 attempt, 503, no ARN / account ID / request ID / model ID in
+      the body; attempt slower than the 1 s test timeout → abandoned and retried; never answering
+      → 503 within the call budget; Titan failing on the question → 503 with no Claude call;
+      Titan failing during upload → `FAILED` with the embedding reason
+    - `GlobalExceptionHandlerTest` (6): exceptions carrying ARNs, request IDs, a Neon host, a
+      Hikari pool message and SQL come out as generic 503/500/413 bodies with none of it
+    - `scripts/error-checklist.sh` against `spring-boot:test-run` over real HTTP (Tomcat):
+      26/26 passed, including 11 MB and 26 MB uploads → 413 `FILE_TOO_LARGE`. `--bedrock-down`
+      against `spring-boot:run` with dummy AWS keys and invalid model IDs: 2/2 passed; real AWS
+      answered 403 (invalid security token), which was not retried, logged in full, and returned
+      as a generic `LLM_UNAVAILABLE` / document `FAILED`
+    - Full backend suite: 73 tests, all passing
+    - To verify on your side: `scripts/error-checklist.sh` against your Neon + Bedrock backend,
+      then once more with `--bedrock-down` after restarting with invalid model IDs
 - [ ] Phase 11 — Multi-tenant isolation tests
 - [ ] Phase 12 — Test data
 - [ ] Phase 13 — README.md

@@ -12,6 +12,7 @@ import com.assistant.decision.DecisionType;
 import com.assistant.knowledgebase.RetrievedChunk;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -113,13 +114,13 @@ class BedrockLlmClientTest {
 
     private LlmClient client(boolean structuredOutput) {
         AppProperties props = new AppProperties(null, null, null, null,
-            new AppProperties.Bedrock("titan", MODEL, 8192, "", structuredOutput), null, null, null, null, null);
+            new AppProperties.Bedrock("titan", MODEL, 8192, "", structuredOutput, Duration.ofSeconds(60), Duration.ofSeconds(130)), null, null, null, null, null);
         return new BedrockLlmClient(bedrock, json, new PromptTemplates(), new DecompositionParser(json), props);
     }
 
     private static AppProperties props(String modelId) {
         return new AppProperties(null, null, null, null,
-            new AppProperties.Bedrock("titan", modelId, 8192, "", true), null, null, null, null, null);
+            new AppProperties.Bedrock("titan", modelId, 8192, "", true, Duration.ofSeconds(60), Duration.ofSeconds(130)), null, null, null, null, null);
     }
 
     private void reply(String responseBody) {

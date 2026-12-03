@@ -92,7 +92,8 @@ is a slow request, not a failed one (`backend/src/main/resources/application.yml
 | `GET` | `/widget.js` | public | The embeddable chat widget |
 | `GET` | `/actuator/health` | public | Health check |
 
-Errors always use one JSON shape: `{"error": "CODE", "message": "human-readable"}`.
+Errors always use one JSON shape: `{"error": "CODE", "message": "human-readable"}`; see
+[Error handling](#error-handling).
 
 ```bash
 curl -X POST localhost:8080/api/auth/register -H 'Content-Type: application/json' \
@@ -175,7 +176,7 @@ becomes a reference). If retrieval finds nothing relevant, neither call is made.
 Set `BEDROCK_LLM_MODEL_ID` to an inference-profile ID your account can use, e.g.
 `global.anthropic.claude-haiku-5-5` (see `.env.example`). Transient Bedrock errors are retried
 once with backoff; after that the visitor gets `503 LLM_UNAVAILABLE` with a generic message, and
-the details go to the server log.
+the details go to the server log (see [Error handling](#error-handling)).
 
 ### System 1 decisions (Easy Rules)
 
@@ -254,6 +255,29 @@ stage fails, the row and an `UNABLE_TO_ANSWER` event are still written (with `an
 the visitor gets the clean JSON error for that failure. Each row's `outcome` column says how the
 question ended: `ANSWERED`, `NOT_IN_KNOWLEDGE_BASE` or `FAILED`.
 
+### Error handling
+
+One `@RestControllerAdvice` turns every failure into `{"error": "CODE", "message": "..."}` with a
+fitting status; the message is always safe to show, and the dashboard and visitor page show it
+as-is. [`docs/error-handling.md`](docs/error-handling.md) lists every code with how to trigger it.
+In short:
+
+- Bad uploads are rejected before anything is stored: `INVALID_FILE_TYPE` (415), `INVALID_PDF`,
+  `EMPTY_FILE`, `PAGE_LIMIT_EXCEEDED` (400), `FILE_TOO_LARGE` (413), `DOCUMENT_LIMIT_EXCEEDED` (409).
+- `/api/ask`: `INVALID_ASSISTANT_TOKEN` (401), `EMPTY_QUESTION` / `QUESTION_TOO_LONG` (400).
+  "Not in the knowledge base" is a normal 200 answer, never an error.
+- Bedrock: throttling, 5xx and timeouts are retried once with backoff, permanent errors (access
+  denied, wrong model) not at all; then `503 LLM_UNAVAILABLE`. AWS error text, ARNs and request
+  IDs are logged, never returned. A database outage is `503 SERVICE_UNAVAILABLE`; a bug is
+  `500 INTERNAL_ERROR`.
+- A failing decision rule makes only that decision `ERROR`; the others and the answer still come
+  back. A document whose processing fails ends `FAILED` with a stored reason, never stuck in
+  `PROCESSING`.
+
+[`scripts/error-checklist.sh`](scripts/error-checklist.sh) runs the checklist against a live
+backend (`--bedrock-down` for the Bedrock failure cases); `ErrorHandlingChecklistIntegrationTest`,
+`BedrockFaultsIntegrationTest` and `GlobalExceptionHandlerTest` automate it.
+
 ### Frontend
 
 React 19 + TypeScript, built with Vite, styled with Tailwind CSS, routed with React Router
@@ -309,8 +333,11 @@ cd backend
 The integration tests need a real Postgres with pgvector (there is no in-memory substitute for
 the `vector` type). They use `DATABASE_*` from `.env`, or `TEST_DATABASE_*` if set; a separate
 Neon branch is a good choice. Tests roll back or clean up the rows they create. They never call
-Bedrock: they use the offline fakes described above, and `BedrockLlmClientTest` checks the exact
-InvokeModel request and response handling against a mocked Bedrock client.
+Bedrock: most use the offline fakes described above; `BedrockLlmClientTest` checks the exact
+InvokeModel request and response handling against a mocked Bedrock client; and
+`BedrockFaultsIntegrationTest` runs the real AWS SDK client, with the production retry and timeout
+settings, against a local HTTP stub of the Bedrock API that injects throttling, 5xx, access-denied
+and slow responses.
 
 ## Decisions and known limitations (running log)
 
@@ -403,7 +430,17 @@ Choices made where the spec left room; consolidated in Phase 13.
   them, a basic prompt-injection defence for uploaded content.
 - **Answers are plain text** (no Markdown), since the widget renders text, never HTML.
 - **Bedrock calls retry once** (AWS SDK standard strategy, 2 attempts, exponential backoff with
-  jitter on throttling, timeouts and 5xx), 60 s per attempt.
+  jitter on throttling, timeouts and 5xx; access denied or a wrong model ID is not retried).
+  60 s per attempt and 130 s per call by default (`BEDROCK_ATTEMPT_TIMEOUT`,
+  `BEDROCK_CALL_TIMEOUT`).
+- **Visitors get one code for every Bedrock failure, `LLM_UNAVAILABLE`**, including a failure to
+  embed the question with Titan: to them it is all "the assistant is unavailable". The log keeps
+  the AWS status code, error, request ID and attempt count.
+- **A database outage is `503 SERVICE_UNAVAILABLE`**, not a generic 500: with Neon's scale to
+  zero the likeliest cause is a compute that didn't wake up within the connection timeout, which
+  is temporary.
+- **Unknown paths outside the API's routes answer 401**, not 404: everything not explicitly
+  routed is denied, so the response doesn't reveal which paths exist.
 - **Each System 1 decision is a prioritised rule set** with "fire the first applicable rule"
   semantics, which makes the decision table explicit (missing facts → specific outcomes →
   catch-all) and lets each result say which rule fired.
@@ -420,7 +457,8 @@ Choices made where the spec left room; consolidated in Phase 13.
   (400) writes no `usage_events`; every valid question writes `QUESTION_ASKED` plus exactly one
   of `ANSWERED` / `UNABLE_TO_ANSWER`.
 - **`UNABLE_TO_ANSWER` includes failures**, not just "not in the knowledge base": the visitor
-  wasn't answered either way. `qa_log` tells them apart (`answer` is NULL for a failure).
+  wasn't answered either way. `qa_log.outcome` tells them apart (`NOT_IN_KNOWLEDGE_BASE` or
+  `FAILED`).
 - **Audit writes are best-effort.** If writing `qa_log` or `usage_events` fails, the error is
   logged and the visitor still gets the answer that was already produced.
 - **A "not in the knowledge base" response returns no decisions**, even if the rule engine ran

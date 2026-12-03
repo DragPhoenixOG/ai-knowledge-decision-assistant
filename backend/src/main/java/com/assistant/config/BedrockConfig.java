@@ -1,6 +1,5 @@
 package com.assistant.config;
 
-import java.time.Duration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.util.StringUtils;
@@ -12,6 +11,7 @@ import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.awscore.retry.AwsRetryStrategy;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.bedrockruntime.BedrockRuntimeClient;
+import software.amazon.awssdk.services.bedrockruntime.BedrockRuntimeClientBuilder;
 
 /**
  * The single Bedrock Runtime client shared by embeddings and the LLM.
@@ -27,20 +27,29 @@ public class BedrockConfig {
 
     @Bean(destroyMethod = "close")
     BedrockRuntimeClient bedrockRuntimeClient(AppProperties props) {
-        return BedrockRuntimeClient.builder()
+        return configure(BedrockRuntimeClient.builder(), props).build();
+    }
+
+    /**
+     * Region, credentials, time limits and retry policy. Public so tests can build the same
+     * client against a local stub endpoint and exercise the real retry behaviour.
+     */
+    public static BedrockRuntimeClientBuilder configure(BedrockRuntimeClientBuilder builder, AppProperties props) {
+        AppProperties.Bedrock bedrock = props.bedrock();
+        return builder
             .region(Region.of(props.aws().region()))
             .credentialsProvider(credentialsProvider(props.aws()))
             .overrideConfiguration(o -> o
-                // An answer-generation call can take tens of seconds on a large context.
-                .apiCallAttemptTimeout(Duration.ofSeconds(60))
-                .apiCallTimeout(Duration.ofSeconds(130))
-                // Throttling, timeouts and transient 5xx are retried once, after an
-                // exponential backoff with jitter; anything else fails at once. The caller
-                // then turns the failure into a clear error (LLM_UNAVAILABLE / FAILED doc).
+                .apiCallAttemptTimeout(bedrock.attemptTimeout())
+                .apiCallTimeout(bedrock.callTimeout())
+                // Transient failures (throttling, attempt timeouts, 5xx, connection errors)
+                // are retried once, after an exponential backoff with jitter. Anything else
+                // (access denied, validation, unknown model) fails at once: retrying can't
+                // fix it. The caller then turns the failure into a clear error
+                // (LLM_UNAVAILABLE for a question, FAILED with a reason for a document).
                 .retryStrategy(AwsRetryStrategy.standardRetryStrategy().toBuilder()
                     .maxAttempts(2)
-                    .build()))
-            .build();
+                    .build()));
     }
 
     static AwsCredentialsProvider credentialsProvider(AppProperties.Aws aws) {
