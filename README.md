@@ -70,6 +70,11 @@ is a slow request, not a failed one (`backend/src/main/resources/application.yml
 | `GET` | `/api/dashboard/documents` | JWT | List documents (status, pages, size, chunk count) + limits |
 | `POST` | `/api/dashboard/documents` | JWT | Upload a PDF (multipart field `file`), processed synchronously |
 | `DELETE` | `/api/dashboard/documents/{id}` | JWT | Delete a document, its chunks and its stored file |
+| `GET` | `/api/dashboard/assistant` | JWT | Assistant token, public URL, `<script>` and `<iframe>` embed code |
+| `POST` | `/api/dashboard/assistant/regenerate` | JWT | Rotate the token; the old one stops working immediately |
+| `POST` | `/api/ask` | assistant token | Visitor question: `{"assistantToken","question"}` (answers arrive in Phase 8) |
+| `GET` | `/api/public/assistants/{token}` | assistant token | Organization display name for the widget / public page |
+| `GET` | `/widget.js` | public | The embeddable chat widget |
 | `GET` | `/actuator/health` | public | Health check |
 
 Errors always use one JSON shape: `{"error": "CODE", "message": "human-readable"}`.
@@ -107,6 +112,20 @@ never span two pages, so each one cites one exact page.
 
 The AWS identity needs `bedrock:InvokeModel` on the Titan embedding model, with model access
 enabled for it in the Bedrock console.
+
+### Assistant and embed widget (so far)
+
+Each organization has one assistant with a public token (`ast_…`). The dashboard API returns:
+
+- a public URL, `{APP_BASE_URL}/assistant/{token}` (the standalone page, built with the frontend);
+- a `<script>` snippet that loads `{API_BASE_URL}/widget.js`, a floating chat button for any
+  website;
+- an `<iframe>` snippet for the standalone page.
+
+Regenerating replaces the token in place; the next request with the old token gets the same 401
+as a token that never existed. See [`embed-widget/README.md`](embed-widget/README.md) for the
+widget, and `embed-widget/demo-external-page.html` for a fictional customer site to paste the
+snippet into.
 
 ### Running without AWS (development only)
 
@@ -177,6 +196,18 @@ Choices made where the spec left room; consolidated in Phase 13.
 - **AWS credentials**: `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` (+ optional
   `AWS_SESSION_TOKEN`) are used when set, including from `.env`; otherwise the SDK's default
   chain (profile, SSO, instance role) applies.
+- **`widget.js` is served by the backend** at `/widget.js` (copied from `embed-widget/` at build
+  time) and sends questions to the origin it was loaded from, so the embed snippet only needs the
+  token. `API_BASE_URL` (default `http://localhost:8080`) is the backend URL used in the snippet.
+- **The widget renders in a Shadow DOM and inserts answers as text**, never HTML, so neither the
+  host page nor model output can break or inject into it.
+- **Invalid, missing and rotated assistant tokens all get the same 401** (`INVALID_ASSISTANT_TOKEN`)
+  so probing reveals nothing. Tokens are looked up on every request, with no caching, which is
+  what makes rotation immediate.
+- **`/api/ask` responses carry an `outcome`** (`ANSWERED` or `NOT_IN_KNOWLEDGE_BASE`) so the
+  widget can style "not found" as a neutral answer rather than an error. Until Phase 8 the endpoint
+  validates the token and question for real but returns a fixed connection message.
+- **Questions are limited to 1,000 characters** (`QUESTION_TOO_LONG`).
 - **Use Neon's direct endpoint, not the `-pooler` one**, in `DATABASE_URL`: Flyway's migration
   lock doesn't work reliably through PgBouncer in transaction mode.
 - **Enabling pgvector needs an owner-level role.** Neon's default `neondb_owner` role can run

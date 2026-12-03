@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Acme University — Admissions, Scholarships &amp; Campus Life</title>
+  <!--
+    A stand-in for a customer's own website: plain static HTML, no connection to the
+    assistant's dashboard app. The only integration is the <script> snippet at the bottom.
+  -->
+  <style>
+    :root { --navy: #14213d; --gold: #e0a526; --ink: #1f2933; --muted: #5b6770; --bg: #f6f4ef; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: Georgia, "Times New Roman", serif; color: var(--ink); background: var(--bg); }
+    a { color: inherit; }
+    .topbar { background: var(--navy); color: #cbd2e0; font: 13px/1 system-ui, sans-serif; padding: 8px 32px; text-align: right; }
+    .topbar a { margin-left: 18px; text-decoration: none; }
+    nav { background: #fff; border-bottom: 4px solid var(--gold); display: flex; align-items: center; gap: 32px; padding: 18px 32px; flex-wrap: wrap; }
+    .logo { font-size: 24px; font-weight: bold; color: var(--navy); letter-spacing: .5px; }
+    .logo span { color: var(--gold); }
+    nav ul { display: flex; gap: 24px; list-style: none; margin: 0; padding: 0; font: 15px system-ui, sans-serif; flex-wrap: wrap; }
+    nav li a { text-decoration: none; color: var(--navy); }
+    .hero { background: linear-gradient(120deg, var(--navy), #2b3f6b); color: #fff; padding: 72px 32px; }
+    .hero h1 { font-size: 42px; margin: 0 0 12px; max-width: 720px; }
+    .hero p { font: 18px/1.5 system-ui, sans-serif; max-width: 620px; color: #dfe5f1; margin: 0 0 28px; }
+    .btn { display: inline-block; background: var(--gold); color: var(--navy); font: 600 15px system-ui, sans-serif; padding: 12px 22px; border-radius: 4px; text-decoration: none; }
+    main { max-width: 1080px; margin: 0 auto; padding: 48px 32px; }
+    h2 { color: var(--navy); font-size: 28px; margin: 0 0 20px; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 20px; }
+    .card { background: #fff; border-top: 4px solid var(--gold); padding: 22px; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+    .card h3 { margin: 0 0 8px; color: var(--navy); }
+    .card p { font: 15px/1.55 system-ui, sans-serif; color: var(--muted); margin: 0 0 12px; }
+    .card a { font: 600 14px system-ui, sans-serif; color: var(--navy); }
+    .callout { margin-top: 40px; background: #fff8e6; border-left: 4px solid var(--gold); padding: 18px 22px; font: 15px/1.55 system-ui, sans-serif; }
+    footer { background: var(--navy); color: #aab4c8; font: 14px/1.6 system-ui, sans-serif; padding: 32px; margin-top: 24px; }
+    footer strong { color: #fff; }
+  </style>
+</head>
+<body>
+  <div class="topbar"><a href="#">Students</a><a href="#">Staff</a><a href="#">Alumni</a><a href="#">Library</a></div>
+  <nav>
+    <div class="logo">ACME <span>UNIVERSITY</span></div>
+    <ul>
+      <li><a href="#">Admissions</a></li>
+      <li><a href="#">Academics</a></li>
+      <li><a href="#">Scholarships</a></li>
+      <li><a href="#">Campus Life</a></li>
+      <li><a href="#">Contact</a></li>
+    </ul>
+  </nav>
+
+  <section class="hero">
+    <h1>Shape your future at Acme University</h1>
+    <p>Applications for the new academic year are open. Explore our programmes, scholarships and
+      student support, or ask our assistant in the bottom-right corner.</p>
+    <a class="btn" href="#">Apply now</a>
+  </section>
+
+  <main>
+    <h2>Student essentials</h2>
+    <div class="cards">
+      <article class="card">
+        <h3>Scholarships</h3>
+        <p>Merit and sports scholarships for eligible students. Check the requirements and deadlines before you apply.</p>
+        <a href="#">Scholarship rules →</a>
+      </article>
+      <article class="card">
+        <h3>Attendance policy</h3>
+        <p>Minimum attendance requirements, medical leave and what happens if you fall below the threshold.</p>
+        <a href="#">Read the policy →</a>
+      </article>
+      <article class="card">
+        <h3>Academic calendar</h3>
+        <p>Term dates, examination periods, holidays and key administrative deadlines for the year.</p>
+        <a href="#">View the calendar →</a>
+      </article>
+    </div>
+    <div class="callout">
+      <strong>Have a question?</strong> Click the chat button in the bottom-right corner. Our assistant answers
+      from the university's official documents and shows which document and page each answer comes from.
+    </div>
+  </main>
+
+  <footer>
+    <strong>Acme University</strong> · 1 College Road, Springfield · admissions@acme-university.example<br>
+    This is a fictional demo website used to show the embeddable assistant on an external site.
+  </footer>
+
+  <!-- ===================================================================================
+       ASSISTANT EMBED
+       Replace the line below with the <script> snippet from Dashboard → Assistant.
+       It loads widget.js from the backend and connects to your organization's assistant.
+       =================================================================================== -->
+  <script src="http://localhost:8080/widget.js" data-assistant-token="PASTE_YOUR_ASSISTANT_TOKEN_HERE" async></script>
+</body>
+</html>

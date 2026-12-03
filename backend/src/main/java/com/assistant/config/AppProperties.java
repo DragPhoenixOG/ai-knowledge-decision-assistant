@@ -8,11 +8,13 @@ import org.springframework.util.unit.DataSize;
 @ConfigurationProperties(prefix = "app")
 public record AppProperties(
     String baseUrl,
+    String apiBaseUrl,
     Jwt jwt,
     Aws aws,
     Bedrock bedrock,
     Storage storage,
     KnowledgeBase knowledgeBase,
+    Ask ask,
     Chunking chunking) {
 
     public record Jwt(String secret, Duration ttl, String issuer) {
@@ -35,11 +37,23 @@ public record AppProperties(
         Duration staleProcessingAfter) {
     }
 
+    public record Ask(int maxQuestionLength) {
+    }
+
     public record Chunking(int targetTokens, int minTokens, int maxTokens, double overlapRatio) {
     }
 
     /** Frontend origin without a trailing slash. */
     public String normalizedBaseUrl() {
-        return baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
+        return stripTrailingSlash(baseUrl);
+    }
+
+    /** Backend public URL without a trailing slash. */
+    public String normalizedApiBaseUrl() {
+        return stripTrailingSlash(apiBaseUrl);
+    }
+
+    private static String stripTrailingSlash(String url) {
+        return url.endsWith("/") ? url.substring(0, url.length() - 1) : url;
     }
 }

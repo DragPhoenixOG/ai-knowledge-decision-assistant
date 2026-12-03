@@ -48,6 +48,13 @@ spring:
     enabled: true
     locations: classpath:db/migration
 
+  web:
+    resources:
+      cache:
+        # widget.js is revalidated on every load (cheap 304s), so updates reach embedding sites.
+        cachecontrol:
+          no-cache: true
+
   servlet:
     multipart:
       # Hard transport cap. The real 10 MB limit is checked by the upload service so it can
@@ -62,6 +69,9 @@ app:
   # Frontend origin: allowed by CORS for dashboard calls, and used to build public
   # assistant links.
   base-url: ${APP_BASE_URL:http://localhost:5173}
+  # Public URL of this backend: where embedding sites load widget.js from, and where the
+  # widget sends questions.
+  api-base-url: ${API_BASE_URL:http://localhost:8080}
   jwt:
     # HMAC-SHA256 signing key; startup fails if it is missing or shorter than 32 bytes.
     secret: ${JWT_SECRET:}
@@ -94,6 +104,9 @@ app:
     embedding-concurrency: 4
     # A document still PROCESSING after this long is marked FAILED (e.g. server restarted).
     stale-processing-after: 15m
+
+  ask:
+    max-question-length: 1000
 
   chunking:
     # Token counts are estimated as characters / 4 before embedding.

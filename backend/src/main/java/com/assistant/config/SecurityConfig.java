@@ -6,6 +6,7 @@ import java.util.List;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
@@ -27,7 +28,7 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
  * <ul>
  *   <li>Public: {@code /api/auth/**} (register, login), {@code /api/ask} and
  *       {@code /api/public/**} (visitor-facing, identified by assistant token, not JWT),
- *       and the health check.</li>
+ *       {@code GET /widget.js} (the embeddable widget) and the health check.</li>
  *   <li>{@code /api/dashboard/**}: requires a valid organization JWT. The organization id
  *       used by every dashboard query comes only from that token's subject, exposed to
  *       controllers as {@link com.assistant.auth.OrgPrincipal}; never from the request
@@ -53,6 +54,7 @@ public class SecurityConfig {
                 .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                 .requestMatchers("/actuator/health", "/actuator/health/**").permitAll()
                 .requestMatchers("/api/auth/**", "/api/ask", "/api/public/**").permitAll()
+                .requestMatchers(HttpMethod.GET, "/widget.js").permitAll()
                 .requestMatchers(DASHBOARD).authenticated()
                 .anyRequest().denyAll())
             .oauth2ResourceServer(rs -> rs

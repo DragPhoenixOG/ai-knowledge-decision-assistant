@@ -73,7 +73,26 @@ acceptance check passes. Notes under each phase record how acceptance was verifi
       `409 DOCUMENT_LIMIT_EXCEEDED`; org B deleting org A's document → `404`; org A delete →
       `204`, document row, chunks and file gone
     - Embedding outage and text-less PDF → `FAILED` with a stored reason, shown in the list
-- [ ] Phase 4 — Assistant URL & embed widget
+- [x] **Phase 4 — Assistant URL & embed widget**
+  - `GET /api/dashboard/assistant` (token, public URL, `<script>` and `<iframe>` embed code),
+    `POST /api/dashboard/assistant/regenerate` (rotates in place)
+  - `POST /api/ask`: token resolved against `assistants` on every call (generic 401), empty /
+    over-long question → 400; returns a fixed connection message until Phase 8 adds the pipeline
+  - `GET /api/public/assistants/{token}` (org display name); backend serves `/widget.js`
+  - `embed-widget/widget.js` (vanilla JS, Shadow DOM, source chips, muted "not in knowledge
+    base" style, error states, keyboard + mobile friendly), `demo-external-page.html`
+    (fictional Acme University site), `embed-widget/README.md`
+  - Acceptance (scratch Postgres in the dev container):
+    - `AssistantIntegrationTest` (4) passes: embed code/URL shape, regenerate → old token 401 on
+      `/api/ask` and `/api/public/**` (identical to a never-issued token), new token works, other
+      org untouched; ask validation; `/widget.js` served publicly. Full suite 22/22
+    - Browser check (headless Chromium): the `embed.script` snippet from the running backend
+      pasted into a copy of `demo-external-page.html`, opened as a `file://` page → widget shows
+      "Ask Acme University", a question gets the backend's reply; after regenerating, the same
+      page shows the invalid-link message and disables input; source chips and the
+      not-in-knowledge-base style render correctly (stubbed responses); panel fits a 390 px phone
+    - Dashboard UI for the snippet and the `/assistant/{token}` iframe page come with the React
+      app in Phase 9
 - [ ] Phase 5 — Retrieval
 - [ ] Phase 6 — LLM integration
 - [ ] Phase 7 — System 1 decision models (Easy Rules)
