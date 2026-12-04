@@ -1,0 +1,180 @@
+package com.assistant.knowledgebase;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.assistant.auth.AuthDtos.RegisterRequest;
+import com.assistant.knowledgebase.KnowledgeBaseDtos.DocumentView;
+import com.assistant.auth.AuthService;
+import com.assistant.support.FakeLlmClient;
+import com.assistant.tenant.OrganizationRepository;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Primary;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+
+/**
+ * Retrieval quality with the real local embedding model ({@code EMBEDDING_PROVIDER=local}) on the
+ * committed test data: the three organizations' PDFs (org-a, org-b, org-c) and their questions.
+ * Only the LLM is faked; embeddings and the hybrid search are real.
+ *
+ * <p>Checks that every answerable question's best chunk comes from the right document, and that
+ * the model's default "not in the knowledge base" threshold (0.40) sits between the questions
+ * the documents answer and those they don't.
+ */
+@SpringBootTest(properties = "app.embedding.provider=local")
+@ActiveProfiles("test")
+@Import(LocalEmbeddingRetrievalIntegrationTest.FakeLlmOnly.class)
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+class LocalEmbeddingRetrievalIntegrationTest {
+
+    private static final Path TEST_DATA = locateTestData();
+    private static final Path STORAGE_ROOT = createTempDir();
+
+    /** Ash Hospitality (org-c) has no entries in test-questions.json; its questions are here. */
+    private static final List<Question> HOTEL_QUESTIONS = List.of(
+        new Question("C1", "org-c", "What is the cancellation fee if I cancel 30 hours before check-in?",
+            List.of("Booking_and_Cancellation_Policy.pdf")),
+        new Question("C2", "org-c", "How long does a refund take?", List.of("Booking_and_Cancellation_Policy.pdf")),
+        new Question("C3", "org-c", "What is the penalty for smoking in my room?",
+            List.of("Guest_Conduct_and_House_Rules.pdf")),
+        new Question("C4", "org-c", "What happens if I tamper with the smoke detector?",
+            List.of("Guest_Conduct_and_House_Rules.pdf")),
+        new Question("C5", "org-c", "What time is breakfast on Sunday?", List.of("Hotel_Services_and_Amenities.pdf")),
+        new Question("C6", "org-c", "Can I check out late?", List.of("Hotel_Services_and_Amenities.pdf")),
+        new Question("C7", "org-c", "Do you allow pets?", List.of("Guest_Conduct_and_House_Rules.pdf")),
+        new Question("C8", "org-c", "Do you have a casino?", List.of()),
+        new Question("C9", "org-c", "Who won the football world cup?", List.of()));
+
+    /**
+     * Not covered, but above any usable threshold: Acme's leave-of-absence page is close to a
+     * question about employees' annual leave. The LLM's "not in the knowledge base" reply covers
+     * these; see test-data/test-questions.md.
+     */
+    private static final List<String> LEFT_TO_THE_LLM = List.of("A11");
+
+    record Question(String id, String folder, String text, List<String> documents) {
+    }
+
+    @TestConfiguration(proxyBeanMethods = false)
+    static class FakeLlmOnly {
+
+        @Bean
+        @Primary
+        FakeLlmClient fakeLlmClient() {
+            return new FakeLlmClient();
+        }
+    }
+
+    @DynamicPropertySource
+    static void storage(DynamicPropertyRegistry registry) {
+        registry.add("app.storage.root", STORAGE_ROOT::toString);
+    }
+
+    @Autowired private AuthService auth;
+    @Autowired private DocumentIngestionService ingestion;
+    @Autowired private RetrievalService retrieval;
+    @Autowired private OrganizationRepository organizations;
+    @Autowired private EmbeddingClient embeddingClient;
+    @Autowired private ObjectMapper json;
+
+    private final Map<String, UUID> orgs = new LinkedHashMap<>();
+    private final List<Question> questions = new ArrayList<>();
+
+    @BeforeAll
+    void loadAllThreeOrganizations() throws IOException {
+        assertThat(embeddingClient).isInstanceOf(LocalEmbeddingClient.class);
+        for (String folder : List.of("org-a", "org-b", "org-c")) {
+            UUID id = auth.register(new RegisterRequest("Local embeddings " + folder,
+                "local-embeddings-" + UUID.randomUUID() + "@example.test", "a-long-test-password")).organization().id();
+            orgs.put(folder, id);
+            try (Stream<Path> files = Files.list(TEST_DATA.resolve(folder))) {
+                for (Path pdf : files.filter(f -> f.toString().endsWith(".pdf")).sorted().toList()) {
+                    DocumentView view = ingestion.upload(id, new MockMultipartFile("file",
+                        pdf.getFileName().toString(), "application/pdf", Files.readAllBytes(pdf)));
+                    assertThat(view.status().name()).as(pdf.getFileName().toString()).isEqualTo("READY");
+                }
+            }
+        }
+        JsonNode set = json.readTree(TEST_DATA.resolve("test-questions.json").toFile());
+        for (JsonNode q : set.path("questions")) {
+            String folder = set.path("organizations").path(q.path("org").asText()).path("folder").asText();
+            List<String> documents = new ArrayList<>();
+            q.path("expect").path("documents").forEach(d -> documents.add(d.asText()));
+            if (!"ANSWERED".equals(q.path("expect").path("outcome").asText())
+                && !"DECISION".equals(q.path("expect").path("outcome").asText())) {
+                documents.clear();
+            }
+            questions.add(new Question(q.path("id").asText(), folder, q.path("question").asText(), documents));
+        }
+        questions.addAll(HOTEL_QUESTIONS);
+    }
+
+    @AfterAll
+    void cleanUp() {
+        organizations.deleteAllById(orgs.values());
+    }
+
+    @Test
+    void everyAnswerableQuestionRetrievesItsDocumentAboveTheThreshold() {
+        for (Question q : questions) {
+            if (q.documents().isEmpty()) {
+                continue;
+            }
+            RetrievalResult result = retrieval.search(orgs.get(q.folder()), q.text());
+            assertThat(result.minScore()).isEqualTo(0.40);
+            assertThat(result.relevant()).as(q.id() + " relevant (top score " + result.topScore() + ")").isTrue();
+            assertThat(result.candidates().get(0).documentName()).as(q.id() + " best chunk")
+                .isIn(q.documents());
+        }
+    }
+
+    @Test
+    void questionsTheDocumentsDontCoverFallBelowTheThreshold() {
+        for (Question q : questions) {
+            if (!q.documents().isEmpty() || LEFT_TO_THE_LLM.contains(q.id())) {
+                continue;
+            }
+            RetrievalResult result = retrieval.search(orgs.get(q.folder()), q.text());
+            assertThat(result.relevant()).as(q.id() + " not relevant (top score " + result.topScore() + ")").isFalse();
+        }
+    }
+
+    private static Path locateTestData() {
+        for (Path dir = Path.of("").toAbsolutePath(); dir != null; dir = dir.getParent()) {
+            if (Files.isRegularFile(dir.resolve("test-data/test-questions.json"))) {
+                return dir.resolve("test-data");
+            }
+        }
+        throw new IllegalStateException("test-data/ not found above " + Path.of("").toAbsolutePath());
+    }
+
+    private static Path createTempDir() {
+        try {
+            return Files.createTempDirectory("local-embeddings-test");
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+}

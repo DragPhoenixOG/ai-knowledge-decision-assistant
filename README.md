@@ -68,13 +68,14 @@ only its `VITE_*` entries. **`.env` holds live credentials and is gitignored. Ne
 | `DATABASE_USER`, `DATABASE_PASSWORD` | yes | Neon role and password. `neondb_owner` can create the `vector` extension; a restricted role needs it enabled once in Neon's SQL Editor |
 | `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | yes* | Read by the AWS SDK. *Or any source in the SDK's default chain: profile, SSO, instance role. `AWS_SESSION_TOKEN` for temporary keys |
 | `BEDROCK_EMBEDDING_MODEL_ID` | yes | `amazon.titan-embed-text-v2:0` (1024 dimensions, matching the `vector(1024)` column). `cohere.embed-english-v3` or `cohere.embed-multilingual-v3` also work, e.g. on accounts that can't call Titan. After changing the model, re-upload every document |
+| `EMBEDDING_PROVIDER` | no | `bedrock` (default): `BEDROCK_EMBEDDING_MODEL_ID` on Bedrock. `local`: a small model running inside the backend, for accounts that can't call Bedrock's embedding models. See [Local embeddings](#local-embeddings) |
 | `BEDROCK_LLM_MODEL_ID` | yes | A Claude **inference profile** your account can call, e.g. `global.anthropic.claude-haiku-5-5`. List yours with `aws bedrock list-inference-profiles`. Not hard-coded |
 | `LLM_PROVIDER` | no | `bedrock` (default): Claude via the AWS SDK. `bedrock-openai`: any model on Bedrock's OpenAI-compatible endpoint (e.g. `deepseek.v3.2`) with a Bedrock API key, for accounts that can't call Claude. See [LLM providers](#llm-providers) |
-| `LLM_BASE_URL`, `AWS_BEARER_TOKEN_BEDROCK` | with `bedrock-openai` | The endpoint (default `https://bedrock-mantle.us-east-1.api.aws/v1`) and the Bedrock API key. Embeddings still use the IAM keys |
+| `LLM_BASE_URL`, `AWS_BEARER_TOKEN_BEDROCK` | with `bedrock-openai` | The endpoint (default `https://bedrock-mantle.us-east-1.api.aws/v1`) and the Bedrock API key |
 | `JWT_SECRET` | yes | At least 32 random bytes (`openssl rand -base64 48`). The app refuses to start with a shorter one |
 | `APP_BASE_URL` | yes | The frontend's URL (default `http://localhost:5173`). Used for CORS and to build each assistant's public link |
 | `API_BASE_URL`, `VITE_API_BASE_URL` | no | The backend's public URL for embed snippets and the frontend (default `http://localhost:8080`) |
-| `RETRIEVAL_TOP_K`, `RETRIEVAL_MIN_SCORE` | no | Chunks per question (5) and the "no answer" threshold (0.20); see [Retrieval](#retrieval) |
+| `RETRIEVAL_TOP_K`, `RETRIEVAL_MIN_SCORE` | no | Chunks per question (5) and the "no answer" threshold (0.20 with Bedrock embeddings, 0.40 with local ones); see [Retrieval](#retrieval) |
 | `BEDROCK_LLM_EFFORT`, `BEDROCK_LLM_STRUCTURED_OUTPUT` | no | Optional reasoning effort; structured outputs for LLM call #1 (on by default) |
 | `BEDROCK_ATTEMPT_TIMEOUT`, `BEDROCK_CALL_TIMEOUT` | no | Per attempt (60 s) and per call including the retry (130 s) |
 | `STORAGE_ROOT` | no | Where uploaded PDFs are stored (default `backend/storage`) |
@@ -349,6 +350,24 @@ schema is unchanged. Chunks are sent with `input_type: search_document` and ques
 so after switching, delete and re-upload every document. `RETRIEVAL_MIN_SCORE` may also need
 recalibrating, because the two models' similarity scores have different ranges.
 
+### Local embeddings
+
+With `EMBEDDING_PROVIDER=local`, embeddings come from **BGE small en v1.5** (quantized, run through
+ONNX Runtime by LangChain4j) inside the backend process: no AWS call, no cost, no text leaves the
+server. It exists for AWS accounts that are refused Bedrock's embedding models, such as those on
+the AWS Free plan. The model is a Maven dependency (about 25 MB), so there is nothing to install.
+
+- It returns 384 dimensions, padded with zeros to fill the `vector(1024)` column. Padding changes
+  neither vector lengths nor dot products, so cosine similarity is exactly that of the 384-dimension
+  vectors, and the schema is unchanged.
+- Questions get BGE's retrieval instruction ("Represent this sentence for searching relevant
+  passages: "); chunks are embedded as is.
+- Its similarity scores run higher than Titan's, so the default "no answer" threshold is **0.40**.
+  On the committed test data, every answerable question scored at least 0.43 and the uncovered
+  ones at most 0.41 (`LocalEmbeddingRetrievalIntegrationTest`).
+- It is an English model, smaller than Titan; retrieval is good on this project's documents but
+  Titan or Cohere remain the better choice where the account allows them.
+
 ### LLM providers
 
 The two LLM calls (understanding the question, writing the answer) go through the `LlmClient`
@@ -392,7 +411,8 @@ hundred chunks, so every chunk is scored exactly.
 
 There are two layers:
 
-1. **Retrieval.** If the best hybrid score is below **0.20** (`RETRIEVAL_MIN_SCORE`), the
+1. **Retrieval.** If the best hybrid score is below **0.20** (`RETRIEVAL_MIN_SCORE`; 0.40 with
+   [local embeddings](#local-embeddings)), the
    question counts as not covered. The visitor gets *"I couldn't find the answer to that in
    {Organization}'s documents…"* with `outcome: NOT_IN_KNOWLEDGE_BASE`, and **neither LLM call
    is made**.

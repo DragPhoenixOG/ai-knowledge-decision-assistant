@@ -24,6 +24,14 @@ public interface EmbeddingClient {
         return embed(text);
     }
 
+    /**
+     * The hybrid score below which a question counts as not covered by the knowledge base, when
+     * RETRIEVAL_MIN_SCORE isn't set. Models differ in how similar unrelated text looks to them.
+     */
+    default double defaultMinScore() {
+        return 0.20;
+    }
+
     /** @param inputTokens tokens the model counted in the input; 0 if unknown */
     record Embedding(float[] vector, int inputTokens) {
     }

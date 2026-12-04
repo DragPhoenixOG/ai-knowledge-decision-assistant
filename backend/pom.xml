@@ -112,6 +112,15 @@
         </dependency>
 
         <!-- Test -->
+        <!-- Optional local embedding model (EMBEDDING_PROVIDER=local): BGE small en v1.5,
+             quantized, run in-process with ONNX Runtime. The model ships inside the jar, so
+             nothing is downloaded at runtime and nothing leaves the machine. -->
+        <dependency>
+            <groupId>dev.langchain4j</groupId>
+            <artifactId>langchain4j-embeddings-bge-small-en-v15-q</artifactId>
+            <version>1.23.0-beta33</version>
+        </dependency>
+
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-test</artifactId>

@@ -106,6 +106,12 @@ app:
     # model without structured-output support; the parser copes with free-form replies.
     llm-structured-output: ${BEDROCK_LLM_STRUCTURED_OUTPUT:true}
 
+  embedding:
+    # Where embeddings come from. bedrock (default): BEDROCK_EMBEDDING_MODEL_ID through
+    # InvokeModel with the IAM keys. local: a small model (BGE small en v1.5) running inside
+    # the backend; free and offline. After switching, re-upload every document.
+    provider: ${EMBEDDING_PROVIDER:bedrock}
+
   llm:
     # Which API the two LLM calls use. bedrock (default): Claude through the AWS SDK's
     # InvokeModel, signed with the IAM keys above. bedrock-openai: any model on Bedrock's
@@ -139,8 +145,9 @@ app:
     vector-weight: 0.7
     keyword-weight: 0.3
     # If the best chunk scores below this, the question is treated as not covered by the
-    # knowledge base. Check real scores with POST /api/dashboard/retrieval/preview.
-    min-score: ${RETRIEVAL_MIN_SCORE:0.20}
+    # knowledge base. Unset: the embedding model's default (0.20 for Titan or Cohere, 0.40 for
+    # the local model). Check real scores with POST /api/dashboard/retrieval/preview.
+    min-score: ${RETRIEVAL_MIN_SCORE:}
 
   chunking:
     # Token counts are estimated as characters / 4 before embedding.

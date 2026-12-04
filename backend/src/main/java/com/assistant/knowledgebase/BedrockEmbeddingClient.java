@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.core.exception.SdkException;
@@ -15,7 +16,7 @@ import software.amazon.awssdk.services.bedrockruntime.model.InvokeModelRequest;
 import software.amazon.awssdk.services.bedrockruntime.model.InvokeModelResponse;
 
 /**
- * Embeddings from Bedrock via InvokeModel. Two model families are supported, chosen by
+ * Embeddings from Bedrock via InvokeModel ({@code EMBEDDING_PROVIDER=bedrock}, the default). Two model families are supported, chosen by
  * {@code BEDROCK_EMBEDDING_MODEL_ID}; both give {@value Chunk#EMBEDDING_DIMENSIONS} dimensions,
  * matching the {@code vector(1024)} column:
  *
@@ -32,6 +33,7 @@ import software.amazon.awssdk.services.bedrockruntime.model.InvokeModelResponse;
  * document must be re-uploaded.
  */
 @Component
+@ConditionalOnProperty(name = "app.embedding.provider", havingValue = "bedrock", matchIfMissing = true)
 public class BedrockEmbeddingClient implements EmbeddingClient {
 
     private final BedrockRuntimeClient bedrock;

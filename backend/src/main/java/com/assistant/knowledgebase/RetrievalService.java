@@ -13,7 +13,7 @@ import org.springframework.stereotype.Service;
  * Hybrid retrieval over one organization's chunks.
  *
  * <ol>
- *   <li>Embed the question with the same model as the chunks (Titan v2).</li>
+ *   <li>Embed the question with the same model as the chunks.</li>
  *   <li>Vector similarity: pgvector cosine distance ({@code <=>}), turned into a similarity
  *       ({@code 1 - distance}).</li>
  *   <li>Keyword relevance: Postgres full-text search. The question goes through
@@ -21,8 +21,9 @@ import org.springframework.stereotype.Service;
  *       of AND-ed, so a chunk matching some of the terms still scores. Ranked with
  *       {@code ts_rank_cd(..., 32)}, which scales the rank into [0, 1).</li>
  *   <li>Hybrid score = 0.7 × vector + 0.3 × keyword (configurable); top-k (default 5).</li>
- *   <li>If the best score is below the minimum (default 0.20), the result is flagged as
- *       not relevant, and the pipeline answers "not in the knowledge base".</li>
+ *   <li>If the best score is below the minimum (by default the embedding model's, e.g. 0.20 for
+ *       Titan), the result is flagged as not relevant, and the pipeline answers "not in the
+ *       knowledge base".</li>
  * </ol>
  *
  * <p><b>Tenant isolation is enforced inside the SQL</b>: the {@code WHERE} clause filters both
@@ -65,11 +66,16 @@ public class RetrievalService {
     private final EmbeddingClient embeddingClient;
     private final NamedParameterJdbcTemplate jdbc;
     private final AppProperties.Retrieval settings;
+    private final double minScore;
 
     public RetrievalService(EmbeddingClient embeddingClient, NamedParameterJdbcTemplate jdbc, AppProperties props) {
         this.embeddingClient = embeddingClient;
         this.jdbc = jdbc;
         this.settings = props.retrieval();
+        // Each embedding model has its own similarity range, so the threshold defaults per model.
+        this.minScore = settings.minScore() != null ? settings.minScore() : embeddingClient.defaultMinScore();
+        log.info("Retrieval: top {} chunks, \"not in the knowledge base\" below a score of {}{}", settings.topK(),
+            minScore, settings.minScore() != null ? " (RETRIEVAL_MIN_SCORE)" : " (embedding model default)");
     }
 
     public RetrievalResult search(UUID organizationId, String question) {
@@ -94,10 +100,10 @@ public class RetrievalService {
             rs.getDouble("score")));
 
         double topScore = chunks.isEmpty() ? 0 : chunks.get(0).score();
-        boolean relevant = !chunks.isEmpty() && topScore >= settings.minScore();
+        boolean relevant = !chunks.isEmpty() && topScore >= minScore;
         log.debug("Retrieval for org {}: {} candidates, top score {} (min {}), relevant={}",
-            organizationId, chunks.size(), topScore, settings.minScore(), relevant);
-        return new RetrievalResult(chunks, relevant, topScore, settings.minScore());
+            organizationId, chunks.size(), topScore, minScore, relevant);
+        return new RetrievalResult(chunks, relevant, topScore, minScore);
     }
 
     /** pgvector's text input format: {@code [0.1,0.2,...]}. */
