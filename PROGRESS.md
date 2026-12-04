@@ -314,6 +314,25 @@ acceptance check passes. Notes under each phase record how acceptance was verifi
   - Full backend suite: 83 tests, all passing.
   - To verify on your side:
     1. Run `node scripts/demo-data.mjs setup` and then `ask` against your Neon + Bedrock backend.
-    2. If A11, B4 or B6 still differ, calibrate `RETRIEVAL_MIN_SCORE` with the dashboard's retrieval preview.
-- [ ] Phase 13 — README.md
+    2. If A11, B4 or B6 still differ, calibrate `RETRIEVAL_MIN_SCORE` with `POST /api/dashboard/retrieval/preview`.
+- [x] **Phase 13 — README.md**
+  - The root `README.md` was rewritten as the final document, in the brief's order:
+    1. **Setup:** prerequisites (Java 21, Node 20.19+, Neon, Bedrock model access); a table of every environment variable; backend, frontend and demo-data commands; the "remote database, no Docker" note; Neon cold starts with the HikariCP settings; running without AWS; the test suite and what its main tests prove.
+    2. **Architecture:** a Mermaid component diagram, the components (frontend routes, widget, backend packages, data), and an ASCII diagram of the 9-step `/api/ask` flow with the LLM / System 1 split marked.
+    3. **Knowledge base:** upload checks, chunking (page-bounded, ~400 tokens, 300–500, 15% overlap), Titan v2 embeddings, hybrid retrieval (0.7/0.3, top 5), the two-layer "no answer" threshold (0.20) and how to calibrate it, how page references are preserved end to end.
+    4. **AI architecture:** which calls are LLM vs System 1; both LLM calls; the three rules; *why each decision is a rule, not a prompt*; parallelism; how recombination works. A three-decision example (test question A7) shows `decomposition_json` and `decisions_json` as stored in `qa_log`, plus the log lines per stage.
+    5. **Security:** tenant isolation, with the six isolation tests named and linked to `docs/isolation-tests.md`; assistant-token generation, validation and rotation; authentication and route rules; secrets, error hygiene, prompt injection, XSS.
+    6. **API:** endpoint table and error codes.
+    7. **Known limitations and production improvements:** decisions taken where the brief left room (consolidating the running log), known limitations, and what production would add (async ingestion queue, S3, rate limiting, multi-region, per-organization rules, evaluation in CI, security and operations).
+  - `docs/architecture.md`:
+    - component diagram;
+    - sequence diagrams for `/api/ask` (with the parallel decisions) and for upload;
+    - the dashboard auth flow;
+    - an ER diagram with the tenant keys and composite foreign keys;
+    - a table of the LLM / System 1 boundary;
+    - the development deployment.
+  - Checks:
+    - all five Mermaid diagrams render with Mermaid 11 in headless Chromium, and the overview was checked visually;
+    - every relative link and anchor in the Markdown files resolves, except `docs/demo-script.md`, which arrives in Phase 14;
+    - every behaviour the README states was re-checked against the code (log formats, defaults, error codes, test names).
 - [ ] Phase 14 — Demo video script
