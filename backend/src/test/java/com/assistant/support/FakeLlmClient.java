@@ -16,6 +16,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -27,7 +29,7 @@ import java.util.regex.Pattern;
  * AWS. {@link #understand} pulls facts out of the question with regular expressions;
  * {@link #generateAnswer} quotes the best chunk with its citation and lists the decision
  * results. It is not a model, and its answers are canned, but its inputs and outputs have
- * the real shapes.
+ * the real shapes. Thread-safe: the pipeline makes the two calls from different threads.
  */
 public class FakeLlmClient implements LlmClient {
 
@@ -41,7 +43,12 @@ public class FakeLlmClient implements LlmClient {
     private final AtomicInteger understandCalls = new AtomicInteger();
     private final AtomicInteger answerCalls = new AtomicInteger();
     private final AtomicBoolean failing = new AtomicBoolean();
-    private final AtomicReference<String> nextAnswer = new AtomicReference<>();
+    private final AtomicBoolean failingAnswers = new AtomicBoolean();
+    private final AtomicReference<String> cannedAnswer = new AtomicReference<>();
+    private final AtomicBoolean understandWaitsForAnswer = new AtomicBoolean();
+    private final AtomicReference<CountDownLatch> answerStarted = new AtomicReference<>(new CountDownLatch(1));
+    private final AtomicBoolean answerStartedDuringUnderstand = new AtomicBoolean();
+    private final List<List<String>> answerDecisions = new CopyOnWriteArrayList<>();
     private final AtomicReference<Decomposition> lastDecomposition = new AtomicReference<>();
     private final List<RetrievedChunk> contextSeen = new CopyOnWriteArrayList<>();
     private final AtomicReference<List<ConversationTurn>> lastHistory = new AtomicReference<>(List.of());
@@ -52,6 +59,9 @@ public class FakeLlmClient implements LlmClient {
         contextSeen.addAll(context);
         lastHistory.set(List.copyOf(history));
         failIfAsked();
+        if (understandWaitsForAnswer.get()) {
+            awaitAnswerStart();
+        }
         String q = question.toLowerCase(Locale.ROOT);
 
         Map<String, Object> facts = new LinkedHashMap<>();
@@ -110,12 +120,17 @@ public class FakeLlmClient implements LlmClient {
     }
 
     @Override
-    public String generateAnswer(String question, List<ConversationTurn> history, Decomposition decomposition,
-                                 List<DecisionResult> decisions, List<RetrievedChunk> context) {
+    public String generateAnswer(String question, List<ConversationTurn> history, List<DecisionResult> decisions,
+                                 List<RetrievedChunk> context) {
         answerCalls.incrementAndGet();
+        answerDecisions.add(decisions.stream().map(DecisionResult::name).toList());
+        answerStarted.get().countDown();
         contextSeen.addAll(context);
         failIfAsked();
-        String canned = nextAnswer.getAndSet(null);
+        if (failingAnswers.get()) {
+            throw new LlmException("Simulated failure of the answer call");
+        }
+        String canned = cannedAnswer.get();
         if (canned != null) {
             return canned;
         }
@@ -165,6 +180,15 @@ public class FakeLlmClient implements LlmClient {
         return words;
     }
 
+    /** Holds call #1 until an answer call has started: only possible if they run at the same time. */
+    private void awaitAnswerStart() {
+        try {
+            answerStartedDuringUnderstand.set(answerStarted.get().await(5, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     private void failIfAsked() {
         if (failing.get()) {
             throw new LlmException("Simulated Bedrock LLM outage");
@@ -175,9 +199,34 @@ public class FakeLlmClient implements LlmClient {
         this.failing.set(failing);
     }
 
-    /** The next {@link #generateAnswer} returns this text verbatim. */
-    public void answerNextWith(String answer) {
-        nextAnswer.set(answer);
+    /**
+     * Every {@link #generateAnswer} returns this text verbatim until {@link #reset}. (Not just the
+     * next one: the pipeline may start an answer early and then discard it.)
+     */
+    public void answerWith(String answer) {
+        cannedAnswer.set(answer);
+    }
+
+    /** Only the answer call fails; call #1 still works. */
+    public void setFailingAnswers(boolean failing) {
+        failingAnswers.set(failing);
+    }
+
+    /**
+     * Makes {@link #understand} wait up to 5 s for an answer call to start. If the pipeline ran the
+     * calls one after the other, it would wait in vain; see {@link #answerStartedDuringUnderstand}.
+     */
+    public void understandWaitsForAnswer() {
+        understandWaitsForAnswer.set(true);
+    }
+
+    public boolean answerStartedDuringUnderstand() {
+        return answerStartedDuringUnderstand.get();
+    }
+
+    /** The decision names passed to each answer call so far, in call order. */
+    public List<List<String>> answerDecisions() {
+        return List.copyOf(answerDecisions);
     }
 
     public int understandCalls() {
@@ -206,7 +255,12 @@ public class FakeLlmClient implements LlmClient {
         understandCalls.set(0);
         answerCalls.set(0);
         failing.set(false);
-        nextAnswer.set(null);
+        failingAnswers.set(false);
+        cannedAnswer.set(null);
+        understandWaitsForAnswer.set(false);
+        answerStarted.set(new CountDownLatch(1));
+        answerStartedDuringUnderstand.set(false);
+        answerDecisions.clear();
         lastDecomposition.set(null);
         contextSeen.clear();
         lastHistory.set(List.of());

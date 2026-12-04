@@ -138,6 +138,36 @@ class AskPipelineIntegrationTest {
     }
 
     @Test
+    void theAnswerIsWrittenWhileTheQuestionIsStillBeingAnalysed() throws Exception {
+        fakeLlm.understandWaitsForAnswer();
+
+        ask(acmeToken, "What share of lectures must students attend?")
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.outcome").value("ANSWERED"))
+            .andExpect(jsonPath("$.answer").value(Matchers.containsString("75 percent")))
+            .andExpect(jsonPath("$.decisionsUsed").isEmpty());
+
+        assertThat(fakeLlm.answerStartedDuringUnderstand()).as("the answer call overlapped call #1").isTrue();
+        assertThat(fakeLlm.answerDecisions()).as("one answer call, without decisions").containsExactly(List.of());
+    }
+
+    @Test
+    void aFailedAnswerCallStartedEarlyIsAnLlmOutageForTheVisitor() throws Exception {
+        fakeLlm.setFailingAnswers(true);
+
+        ask(acmeToken, "What share of lectures must students attend?")
+            .andExpect(status().isServiceUnavailable())
+            .andExpect(jsonPath("$.error").value("LLM_UNAVAILABLE"));
+
+        assertThat(fakeLlm.understandCalls()).isEqualTo(1);
+        assertThat(qaLogs.findTop20ByOrganizationIdOrderByCreatedAtDesc(acmeId)).singleElement()
+            .satisfies(row -> {
+                assertThat(row.getOutcome()).isEqualTo(QaOutcome.FAILED);
+                assertThat(row.getDecompositionJson()).as("call #1 ran").isNotNull();
+            });
+    }
+
+    @Test
     void multiConditionQuestionRunsUnderstandThenRulesThenAnswerAndLogsEachHalfSeparately() throws Exception {
         upload(acme, "Scholarship_Rules.pdf", List.of(
             "Scholarship Rules. This document describes the scholarships funded by Acme University.",
@@ -165,7 +195,13 @@ class AskPipelineIntegrationTest {
             .andExpect(jsonPath("$.decisionsUsed[2].value").value(66))
             .andReturn().getResponse().getContentAsString();
         assertThat(fakeLlm.understandCalls()).isEqualTo(1);
-        assertThat(fakeLlm.answerCalls()).isEqualTo(1);
+        // The answer started early without decisions is discarded: the visitor's answer is the
+        // one written with System 1's results.
+        List<String> requested = List.of("merit_eligibility", "policy_category", "scholarship_strength");
+        assertThat(fakeLlm.answerDecisions()).contains(requested)
+            .allSatisfy(names -> assertThat(names).isIn(List.of(), requested));
+        assertThat(json.readTree(body).path("answer").asText())
+            .contains("- merit_eligibility: false").contains("- scholarship_strength: 66");
 
         // The stored row: decomposition_json is the LLM's half, decisions_json the rule engine's.
         QaLog row = onlyQaLogRow();
@@ -217,7 +253,7 @@ class AskPipelineIntegrationTest {
 
     @Test
     void modelSayingNotFoundOrFailingGivesACleanResponse() throws Exception {
-        fakeLlm.answerNextWith(LlmClient.NOT_IN_KNOWLEDGE_BASE);
+        fakeLlm.answerWith(LlmClient.NOT_IN_KNOWLEDGE_BASE);
         ask(acmeToken, "What is the attendance policy for online courses?")
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.outcome").value("NOT_IN_KNOWLEDGE_BASE"))

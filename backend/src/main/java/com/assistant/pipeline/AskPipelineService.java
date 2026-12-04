@@ -18,7 +18,12 @@ import com.assistant.pipeline.AskDtos.Outcome;
 import com.assistant.pipeline.AskDtos.Reference;
 import com.assistant.tenant.AssistantService;
 import com.assistant.tenant.ResolvedAssistant;
+import jakarta.annotation.PreDestroy;
 import java.util.List;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -35,12 +40,20 @@ import org.springframework.stereotype.Service;
  *   <li>LLM call #1: decomposition (question type, facts, decisions needed)</li>
  *   <li>System 1: the rule engine runs the requested decisions, in parallel; none for most
  *       direct-information questions</li>
- *   <li>LLM call #2: the answer, grounded in the chunks and the decision results</li>
+ *   <li>LLM call #2: the answer, grounded in the chunks and the decision results. It depends on
+ *       call #1 only through those results, and most questions need none, so it is started at
+ *       the same time as call #1, without decisions. If call #1 then asks for decisions, that
+ *       early answer is cancelled and the answer is written again with the results. Either way
+ *       an answer never sees anything but the decisions System 1 actually made.
+ *       ({@code ASK_PARALLEL_ANSWER=false} runs the calls one after the other.)</li>
  *   <li>references: the retrieved pages the answer cites, numbered: each citation in the text
  *       becomes a marker such as [1] that links to the PDF page</li>
  *   <li>audit: {@code qa_log} and {@code usage_events}</li>
  *   <li>response: answer, references, decisionsUsed</li>
  * </ol>
+ *
+ * <p>The log line for each question gives the time spent in each stage, to show where a slow
+ * answer's time went.
  *
  * <p>Not transactional: no database connection is held across the Bedrock calls. A failure
  * in any stage is still logged as UNABLE_TO_ANSWER and then rethrown for
@@ -59,6 +72,8 @@ public class AskPipelineService {
     private final PublicDocumentLinks documentLinks;
     private final AppProperties.Ask settings;
     private final int maxQuestionLength;
+    /** Runs the early answer calls; each waits on the network, so a virtual thread apiece. */
+    private final ExecutorService answerExecutor = Executors.newVirtualThreadPerTaskExecutor();
 
     public AskPipelineService(AssistantService assistantService, RetrievalService retrievalService, LlmClient llm,
                               DecisionOrchestrator decisionOrchestrator, AskAuditService audit,
@@ -71,6 +86,14 @@ public class AskPipelineService {
         this.documentLinks = documentLinks;
         this.settings = props.ask();
         this.maxQuestionLength = settings.maxQuestionLength();
+        log.info("Answer call {}", settings.parallelAnswer()
+            ? "starts together with the decomposition call (ASK_PARALLEL_ANSWER=true)"
+            : "waits for the decomposition call (ASK_PARALLEL_ANSWER=false)");
+    }
+
+    @PreDestroy
+    void shutdown() {
+        answerExecutor.shutdownNow();
     }
 
     public AskResponse process(String assistantToken, String question) {
@@ -92,19 +115,18 @@ public class AskPipelineService {
         List<ConversationTurn> earlier = ConversationHistory.clean(history, settings.maxHistoryTurns(),
             maxQuestionLength, settings.maxHistoryAnswerLength());
 
-        long start = System.nanoTime();
         Run run = new Run(assistant, assistantToken, trimmed, earlier);
         try {
             AskResponse response = run.execute();
-            log.info("Ask for organization {}: {} in {} ms ({} earlier turn(s), {} decision(s), {} reference(s))",
-                assistant.organizationId(), response.outcome(), (System.nanoTime() - start) / 1_000_000,
-                earlier.size(), response.decisionsUsed().size(), response.references().size());
+            log.info("Ask for organization {}: {} in {} ms ({} earlier turn(s), {} decision(s), {} reference(s); {})",
+                assistant.organizationId(), response.outcome(), run.elapsedMillis(), earlier.size(),
+                response.decisionsUsed().size(), response.references().size(), run.timings());
             return response;
         } catch (RuntimeException e) {
             // The visitor gets a clean error from GlobalExceptionHandler; the row records
             // how far the pipeline got (answer null = failed).
-            log.warn("Ask for organization {} failed after {} ms: {}", assistant.organizationId(),
-                (System.nanoTime() - start) / 1_000_000, e.toString());
+            log.warn("Ask for organization {} failed after {} ms ({}): {}", assistant.organizationId(),
+                run.elapsedMillis(), run.timings(), e.toString());
             audit.questionFinished(assistant, trimmed, run.decomposition, run.decisions, null, null,
                 QaOutcome.FAILED);
             throw e;
@@ -120,6 +142,12 @@ public class AskPipelineService {
         private final List<ConversationTurn> history;
         private Decomposition decomposition;
         private List<DecisionResult> decisions;
+        // When each stage ended (System.nanoTime()); 0 = not reached.
+        private final long started = System.nanoTime();
+        private long retrieved;
+        private long decided;
+        private long answered;
+        private String answerMode = "";
 
         private Run(ResolvedAssistant assistant, String assistantToken, String question,
                     List<ConversationTurn> history) {
@@ -144,15 +172,39 @@ public class AskPipelineService {
                 return notInKnowledgeBase();
             }
             List<RetrievedChunk> chunks = retrieval.relevantChunks();
+            retrieved = System.nanoTime();
 
-            // 4. LLM call #1: classify, extract facts, name the structured decisions needed.
-            decomposition = llm.understand(question, history, chunks);
+            // 6 (early). LLM call #2 as it would be with no decisions, so it runs alongside call #1.
+            Future<String> early = settings.parallelAnswer()
+                ? answerExecutor.submit(() -> llm.generateAnswer(question, history, List.of(), chunks))
+                : null;
+            String answer;
+            try {
+                // 4. LLM call #1: classify, extract facts, name the structured decisions needed.
+                decomposition = llm.understand(question, history, chunks);
 
-            // 5. System 1: deterministic rules decide; empty when no decision was requested.
-            decisions = decisionOrchestrator.run(decomposition);
+                // 5. System 1: deterministic rules decide; empty when no decision was requested.
+                decisions = decisionOrchestrator.run(decomposition);
+                decided = System.nanoTime();
 
-            // 6. LLM call #2: grounded answer from the chunks and the decision results.
-            String answer = llm.generateAnswer(question, history, decomposition, decisions, chunks);
+                // 6. LLM call #2: grounded answer from the chunks and the decision results. With
+                //    no decisions the early answer had exactly this prompt, so it is used as is.
+                if (early != null && decisions.isEmpty()) {
+                    answerMode = "started in parallel";
+                    answer = await(early);
+                } else {
+                    if (early != null) {
+                        early.cancel(true);
+                        answerMode = "rewritten with the decisions";
+                    }
+                    answer = llm.generateAnswer(question, history, decisions, chunks);
+                }
+                answered = System.nanoTime();
+            } finally {
+                if (early != null) {
+                    early.cancel(true); // a no-op once it has finished
+                }
+            }
             if (LlmClient.NOT_IN_KNOWLEDGE_BASE.equals(answer)) {
                 return notInKnowledgeBase();
             }
@@ -177,6 +229,52 @@ public class AskPipelineService {
                 QaOutcome.NOT_IN_KNOWLEDGE_BASE);
             // Decisions are not returned: without a grounded answer they would be unexplained.
             return new AskResponse(message, Outcome.NOT_IN_KNOWLEDGE_BASE, List.of(), List.of());
+        }
+
+        private long elapsedMillis() {
+            return (System.nanoTime() - started) / 1_000_000;
+        }
+
+        /**
+         * Where the time went, e.g. "retrieval 140 ms, analysis 2300 ms, answer +450 ms (started
+         * in parallel)". The answer's figure is how much longer it took once the analysis was done.
+         */
+        private String timings() {
+            if (retrieved == 0) {
+                return "stopped in retrieval";
+            }
+            StringBuilder out = new StringBuilder("retrieval ").append(millis(started, retrieved)).append(" ms");
+            if (decided == 0) {
+                return out.append(", stopped in analysis").toString();
+            }
+            out.append(", analysis ").append(millis(retrieved, decided)).append(" ms");
+            if (answered == 0) {
+                return out.append(", stopped in the answer").toString();
+            }
+            out.append(", answer +").append(millis(decided, answered)).append(" ms");
+            return answerMode.isEmpty() ? out.toString() : out.append(" (").append(answerMode).append(")").toString();
+        }
+    }
+
+    private static long millis(long from, long to) {
+        return (to - from) / 1_000_000;
+    }
+
+    /** The early answer's result; its failure is rethrown as the call's own exception. */
+    private static String await(Future<String> answer) {
+        try {
+            return answer.get();
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            if (e.getCause() instanceof Error error) {
+                throw error;
+            }
+            throw new LlmException("The answer call failed", e.getCause());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new LlmException("Interrupted while waiting for the answer", e);
         }
     }
 

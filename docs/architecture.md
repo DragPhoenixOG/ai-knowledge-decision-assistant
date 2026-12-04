@@ -131,10 +131,15 @@ sequenceDiagram
         P->>A: log NOT_IN_KNOWLEDGE_BASE
         P-->>V: "I couldn't find the answer…" (no LLM call)
     else relevant chunks
-        P->>L: understand(question, chunks)
-        L->>C: LLM call #1 (JSON schema)
-        C-->>L: {question_type, intent, facts, decisions}
-        L-->>P: Decomposition
+        par answer started early, with no decisions
+            P->>L: generateAnswer(question, [], chunks)
+            L->>C: LLM call #2: excerpts + question
+        and
+            P->>L: understand(question, chunks)
+            L->>C: LLM call #1 (JSON schema)
+            C-->>L: {question_type, intent, facts, decisions}
+            L-->>P: Decomposition
+        end
         P->>D: run(decomposition)
         par one thread per requested decision
             D->>D: merit_eligibility (BOOLEAN)
@@ -144,10 +149,16 @@ sequenceDiagram
             D->>D: scholarship_strength (SCORE)
         end
         D-->>P: List<DecisionResult> (≈1 ms, no network)
-        P->>L: generateAnswer(question, decomposition, decisions, chunks)
-        L->>C: LLM call #2: excerpts + decision results + question
-        C-->>L: cited answer, or NOT_IN_KNOWLEDGE_BASE
-        L-->>P: answer
+        alt no decisions
+            C-->>L: cited answer, or NOT_IN_KNOWLEDGE_BASE
+            L-->>P: the early answer
+        else decisions
+            P->>L: cancel the early answer
+            P->>L: generateAnswer(question, decisions, chunks)
+            L->>C: LLM call #2: excerpts + decision results + question
+            C-->>L: cited answer, or NOT_IN_KNOWLEDGE_BASE
+            L-->>P: answer
+        end
         P->>P: references = retrieved pages the answer cites
         P->>A: qa_log row (decomposition_json, decisions_json, answer, references) + usage_events
         P-->>V: {answer, outcome, references, decisionsUsed}
@@ -184,7 +195,11 @@ Step by step:
    `DocumentName.pdf — Page N`) and the decision results (as JSON) into separate tagged blocks of
    the answer prompt. The system prompt tells Claude that a `DECIDED` value is the outcome, to be
    explained rather than re-evaluated.
-7. **LLM call #2, answer.** Claude writes a short answer (paragraphs, `- ` bullets, `**bold**`
+7. **LLM call #2, answer.** It is started at step 4, alongside call #1, with no decisions. If
+   call #1 asked for none, that answer is used as is; its prompt is the same either way. If it
+   asked for decisions, the early call is cancelled and a new one gets the results. So most
+   questions wait for the longer of the two calls instead of both (`ASK_PARALLEL_ANSWER`).
+   Claude writes a short answer (paragraphs, `- ` bullets, `**bold**`
    key facts) that cites its sources. If the excerpts don't contain the answer, it replies
    exactly `NOT_IN_KNOWLEDGE_BASE`; a partial answer followed by that marker keeps the answer.
 8. **References.** The response lists the retrieved pages the answer actually cites, numbered.

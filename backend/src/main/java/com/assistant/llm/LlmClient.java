@@ -37,15 +37,19 @@ public interface LlmClient {
      * LLM call #2: a grounded answer from the retrieved chunks and decision results, citing
      * sources as {@code DocumentName.pdf — Page N}; or {@link #NOT_IN_KNOWLEDGE_BASE}.
      *
-     * @param history the visitor's earlier turns, used only to understand the question
+     * <p>It depends on call #1 only through {@code decisions}. A question that needs no
+     * decision gets the same prompt whether or not call #1 has run, which lets the pipeline
+     * start both calls at once.
+     *
+     * @param history   the visitor's earlier turns, used only to understand the question
+     * @param decisions the System 1 results; empty when no decision was needed
      * @throws LlmException if the model can't be reached
      */
-    String generateAnswer(String question, List<ConversationTurn> history, Decomposition decomposition,
-                          List<DecisionResult> decisions, List<RetrievedChunk> context);
+    String generateAnswer(String question, List<ConversationTurn> history, List<DecisionResult> decisions,
+                          List<RetrievedChunk> context);
 
-    /** {@link #generateAnswer(String, List, Decomposition, List, List)} without earlier turns. */
-    default String generateAnswer(String question, Decomposition decomposition, List<DecisionResult> decisions,
-                                  List<RetrievedChunk> context) {
-        return generateAnswer(question, List.of(), decomposition, decisions, context);
+    /** {@link #generateAnswer(String, List, List, List)} without earlier turns. */
+    default String generateAnswer(String question, List<DecisionResult> decisions, List<RetrievedChunk> context) {
+        return generateAnswer(question, List.of(), decisions, context);
     }
 }

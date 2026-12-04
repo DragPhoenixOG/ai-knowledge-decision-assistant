@@ -142,6 +142,11 @@ app:
     # ignored, and earlier answers are cut to this length. 0 turns turns memory off.
     max-history-turns: ${ASK_HISTORY_TURNS:3}
     max-history-answer-length: 2000
+    # Start the answer call at the same time as the decomposition call instead of after it.
+    # Most questions need no decision rule, and for those the answer is ready about one model
+    # call sooner. When the decomposition does ask for decisions, the early answer is cancelled
+    # and written again with the results, so those questions cost one extra, partly used call.
+    parallel-answer: ${ASK_PARALLEL_ANSWER:true}
 
   retrieval:
     # Chunks passed on to the LLM per question.

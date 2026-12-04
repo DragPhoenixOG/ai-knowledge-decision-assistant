@@ -68,13 +68,12 @@ abstract class AbstractLlmClient implements LlmClient {
     }
 
     @Override
-    public String generateAnswer(String question, List<ConversationTurn> history, Decomposition decomposition,
-                                 List<DecisionResult> decisions, List<RetrievedChunk> context) {
+    public String generateAnswer(String question, List<ConversationTurn> history, List<DecisionResult> decisions,
+                                 List<RetrievedChunk> context) {
         String user = prompts.render(PromptTemplates.ANSWER_USER, Map.of(
             "conversation", formatConversation(history),
             "documents", formatDocuments(context),
             "decisions", formatDecisions(decisions),
-            "question_type", decomposition.questionType().json(),
             "question", question));
 
         Reply reply = invoke("answer", prompts.render(PromptTemplates.ANSWER_SYSTEM, Map.of()), user, null);

@@ -13,6 +13,8 @@ import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
@@ -33,7 +35,9 @@ import org.springframework.util.StringUtils;
  * {@code max_tokens}, a system and a user message, and for the decomposition call a
  * {@code response_format} JSON schema when structured outputs are on. If the model rejects
  * {@code response_format} (an HTTP 400 that names it), the call is repeated once without it
- * and the reply is parsed defensively, as for any free-text JSON. Response: {@code choices[0].message.content};
+ * and the reply is parsed defensively, as for any free-text JSON; that model is then sent no
+ * schema again until a restart, so later questions don't pay for the rejected request.
+ * Response: {@code choices[0].message.content};
  * a {@code <think>...</think>} block some reasoning models put first is removed.
  * {@code finish_reason} {@code length} counts as truncated and {@code content_filter} as a refusal.
  *
@@ -53,6 +57,8 @@ public class OpenAiCompatibleLlmClient extends AbstractLlmClient {
     private final URI endpoint;
     private final String apiKey;
     private final long backoffMillis;
+    /** Models that answered a schema with a 400: they get free-text JSON prompts from then on. */
+    private final Set<String> modelsWithoutSchema = ConcurrentHashMap.newKeySet();
 
     @Autowired
     public OpenAiCompatibleLlmClient(ObjectMapper objectMapper, PromptTemplates prompts, DecompositionParser parser,
@@ -92,9 +98,12 @@ public class OpenAiCompatibleLlmClient extends AbstractLlmClient {
         log.debug("LLM {} prompt, user message:\n{}", purpose, user);
         long started = System.nanoTime();
 
-        HttpResponse<String> response = send(purpose, body(modelId, system, user, schema));
-        if (schema != null && rejectsSchema(response)) {
-            log.warn("LLM {}: model {} rejected response_format (HTTP 400); retrying without a schema", purpose, modelId);
+        Map<String, Object> sentSchema = modelsWithoutSchema.contains(modelId) ? null : schema;
+        HttpResponse<String> response = send(purpose, body(modelId, system, user, sentSchema));
+        if (sentSchema != null && rejectsSchema(response)) {
+            modelsWithoutSchema.add(modelId);
+            log.warn("LLM {}: model {} rejected response_format (HTTP 400); retrying without a schema, and sending "
+                + "it none from now on", purpose, modelId);
             response = send(purpose, body(modelId, system, user, null));
         }
         if (response.statusCode() / 100 != 2) {
@@ -107,9 +116,14 @@ public class OpenAiCompatibleLlmClient extends AbstractLlmClient {
             JsonNode choice = json.path("choices").path(0);
             String text = THINK_BLOCK.matcher(choice.path("message").path("content").asText("")).replaceFirst("");
             Reply reply = new Reply(text, stopReason(choice.path("finish_reason").asText("")));
-            log.info("LLM {} call: model={} stop_reason={} input_tokens={} output_tokens={} in {} ms", purpose,
-                modelId, reply.stopReason(), json.path("usage").path("prompt_tokens").asInt(),
-                json.path("usage").path("completion_tokens").asInt(), (System.nanoTime() - started) / 1_000_000);
+            JsonNode usage = json.path("usage");
+            // Reasoning models count their hidden thinking as output tokens; it is most of the wait.
+            int reasoningTokens = usage.path("completion_tokens_details").path("reasoning_tokens").asInt();
+            log.info("LLM {} call: model={} stop_reason={} input_tokens={} output_tokens={}{} in {} ms", purpose,
+                modelId, reply.stopReason(), usage.path("prompt_tokens").asInt(),
+                usage.path("completion_tokens").asInt(),
+                reasoningTokens > 0 ? " (reasoning_tokens=" + reasoningTokens + ")" : "",
+                (System.nanoTime() - started) / 1_000_000);
             log.debug("LLM {} reply:\n{}", purpose, reply.text());
             return reply;
         } catch (IOException e) {

@@ -76,31 +76,30 @@ class BedrockLlmClientTest {
     @Test
     void answerHandlesTheNotFoundMarkerRefusalsAndOutages() throws Exception {
         LlmClient llm = client(false);
-        Decomposition decomposition = Decomposition.fallback("test");
         List<DecisionResult> decisions = List.of(new DecisionResult("merit_eligibility", DecisionType.BOOLEAN,
             DecisionResult.Status.DECIDED, false, "Holds a sports scholarship", Map.of(), List.of(),
             "merit_eligibility.not_eligible"));
 
         reply(text("  You are not eligible (Scholarship_Rules.pdf — Page 1).  ", "end_turn"));
-        assertThat(llm.generateAnswer("Am I eligible?", decomposition, decisions, CHUNKS))
+        assertThat(llm.generateAnswer("Am I eligible?", decisions, CHUNKS))
             .isEqualTo("You are not eligible (Scholarship_Rules.pdf — Page 1).");
         JsonNode body = json.readTree(request.getValue().body().asUtf8String());
         assertThat(body.has("output_config")).isFalse();          // plain-text answer, no schema
         assertThat(body.path("messages").get(0).path("content").asText())
             .contains("<decision_results>").contains("\"name\" : \"merit_eligibility\"")
-            .contains("<question type=\"direct_info\">");
+            .contains("<question>\nAm I eligible?\n</question>");
 
         reply(text("NOT_IN_KNOWLEDGE_BASE", "end_turn"));
-        assertThat(llm.generateAnswer("Parking?", decomposition, List.of(), CHUNKS))
+        assertThat(llm.generateAnswer("Parking?", List.of(), CHUNKS))
             .isEqualTo(LlmClient.NOT_IN_KNOWLEDGE_BASE);
 
         reply(text("", "refusal"));
-        assertThat(llm.generateAnswer("Something unsafe", decomposition, List.of(), CHUNKS))
+        assertThat(llm.generateAnswer("Something unsafe", List.of(), CHUNKS))
             .isEqualTo(LlmClient.NOT_IN_KNOWLEDGE_BASE);
 
         when(bedrock.invokeModel(any(InvokeModelRequest.class)))
             .thenThrow(ThrottlingException.builder().message("Too many requests").build());
-        assertThatThrownBy(() -> llm.generateAnswer("Am I eligible?", decomposition, List.of(), CHUNKS))
+        assertThatThrownBy(() -> llm.generateAnswer("Am I eligible?", List.of(), CHUNKS))
             .isInstanceOf(LlmException.class);
     }
 
@@ -132,7 +131,7 @@ class BedrockLlmClientTest {
             List<DecisionResult> decisions = List.of(new DecisionResult("merit_eligibility", DecisionType.BOOLEAN,
                 DecisionResult.Status.DECIDED, false, "Holds a sports scholarship", Map.of(), List.of(),
                 "merit_eligibility.not_eligible"));
-            client(false).generateAnswer("Am I eligible?", Decomposition.fallback("test"), decisions, CHUNKS);
+            client(false).generateAnswer("Am I eligible?", decisions, CHUNKS);
         } finally {
             logger.detachAppender(appender);
             logger.setLevel(previous);

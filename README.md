@@ -77,6 +77,7 @@ only its `VITE_*` entries. **`.env` holds live credentials and is gitignored. Ne
 | `API_BASE_URL`, `VITE_API_BASE_URL` | no | The backend's public URL for embed snippets and the frontend (default `http://localhost:8080`) |
 | `RETRIEVAL_TOP_K`, `RETRIEVAL_MIN_SCORE` | no | Chunks per question (5) and the "no answer" threshold (0.20 with Bedrock embeddings, 0.35 with local ones); see [Retrieval](#retrieval) |
 | `ASK_HISTORY_TURNS` | no | Earlier questions and answers used to read a follow-up question (3; 0 turns memory off). See [Conversation memory](#conversation-memory) |
+| `ASK_PARALLEL_ANSWER` | no | Start the answer call together with LLM call #1 (`true`, default) or after it (`false`). See [Response time](#response-time) |
 | `BEDROCK_LLM_EFFORT`, `BEDROCK_LLM_STRUCTURED_OUTPUT` | no | Optional reasoning effort; structured outputs for LLM call #1 (on by default) |
 | `BEDROCK_ATTEMPT_TIMEOUT`, `BEDROCK_CALL_TIMEOUT` | no | Per attempt (60 s) and per call including the retry (130 s) |
 | `STORAGE_ROOT` | no | Where uploaded PDFs are stored (default `backend/storage`) |
@@ -290,6 +291,7 @@ for asking and uploading, and the data model.
  6  Combination                     excerpts ("Doc.pdf — Page N") + decision results (JSON)
         │                           in separate blocks of the answer prompt
  7  LLM call #2: answer             Claude → cited plain-text answer, or NOT_IN_KNOWLEDGE_BASE
+        │                           (started alongside step 4; redone if step 5 had decisions)
  8  References                      the retrieved pages the answer actually cites
  9  Audit + respond                 qa_log (decomposition_json | decisions_json | answer) +
         │                           usage_events
@@ -498,6 +500,38 @@ documents. The answers already quote them to the same visitors; rotating the tok
 So an answered question makes two LLM calls. A question with nothing relevant makes none. No
 decision is ever computed by a model.
 
+### Response time
+
+Retrieval takes tens of milliseconds. Nearly all of a question's time is spent in the two LLM
+calls, so they overlap where that is safe:
+
+- The answer call depends on call #1 only through the decision results. Most questions need no
+  decision, so the answer call starts **at the same time as call #1**, with no decisions.
+- If call #1 asks for no decision, that answer is used. Its prompt is exactly what it would have
+  been had it waited for call #1.
+- If call #1 does ask for decisions, the early answer is cancelled, System 1 runs, and the answer
+  is written again with the results. A model never explains a decision it hasn't been given.
+
+So a question costs about the longer of the two calls instead of both added together. With a
+stand-in model taking 2 s to analyse and 3 s to answer, a question took **3.1 s instead of 5.1 s**.
+Decision questions take as long as before, and pay for one extra, partly generated, call.
+`ASK_PARALLEL_ANSWER=false` turns this off, for example when a low request quota makes two
+concurrent calls get throttled.
+
+Every question logs where its time went:
+
+```
+Ask for organization …: ANSWERED in 3124 ms (0 earlier turn(s), 0 decision(s), 1 reference(s);
+  retrieval 24 ms, analysis 2100 ms, answer +977 ms (started in parallel))
+```
+
+Each LLM call's line shows its tokens. With the OpenAI-compatible provider it also shows
+`reasoning_tokens` when the model reports hidden thinking, which is usually the biggest single
+cause of a slow answer. In that case pick a model that doesn't think, or thinks less.
+
+If a model rejects the decomposition's JSON schema, it is asked again without one, and from then
+on it is sent no schema, so later questions don't wait for the rejected request.
+
 ### LLM call #1: understanding and decomposition
 
 The prompts are text files in
@@ -570,8 +604,9 @@ rejected with a note, never converted.
 They are independent by design: each reads only facts, never another decision's output. A rule
 that throws or times out becomes an `ERROR` result for that decision alone; the others and the
 answer still come back. The canonical example (year 3, GPA 8.2, holds a Sports Scholarship) runs
-all three decisions in about 0.6 ms once warm. The two Bedrock calls are sequential, because
-call #2 needs the decisions that depend on call #1.
+all three decisions in about 0.6 ms once warm. Call #2 needs the decisions that depend on call #1,
+so for a question with decisions the two calls run one after the other. A question without any
+gets its answer from a call #2 started alongside call #1; see [Response time](#response-time).
 
 ### Recombination
 

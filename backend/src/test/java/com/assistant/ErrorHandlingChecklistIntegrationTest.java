@@ -244,7 +244,8 @@ class ErrorHandlingChecklistIntegrationTest {
             .andExpect(jsonPath("$.decisionsUsed[2].status").value("DECIDED"))
             .andExpect(jsonPath("$.decisionsUsed[2].value").value(66))
             .andExpect(jsonPath("$.answer").value(Matchers.not(Matchers.containsString("bug in a rule"))));
-        assertThat(fakeLlm.answerCalls()).as("the answer is still written, from partial results").isEqualTo(1);
+        assertThat(fakeLlm.answerDecisions()).as("the answer is still written, from partial results")
+            .contains(List.of("merit_eligibility", "policy_category", "scholarship_strength"));
     }
 
     // 8. Document-processing failure ----------------------------------------------------------
