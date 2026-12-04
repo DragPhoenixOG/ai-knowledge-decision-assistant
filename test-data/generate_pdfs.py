@@ -35,6 +35,7 @@ ROOT = Path(__file__).resolve().parent
 ORGANIZATIONS = {
     "org-a": "Acme University",
     "org-b": "Globex Corporation",
+    "org-c": "Ash Hospitality",
 }
 
 styles = getSampleStyleSheet()
