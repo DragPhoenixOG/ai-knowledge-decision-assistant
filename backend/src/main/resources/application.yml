@@ -115,7 +115,7 @@ app:
     max-documents: 10
     max-pages: 20
     max-file-size: 10MB
-    # Concurrent Titan calls while embedding one document's chunks.
+    # Concurrent embedding calls while embedding one document's chunks.
     embedding-concurrency: 4
     # A document still PROCESSING after this long is marked FAILED (e.g. server restarted).
     stale-processing-after: 15m

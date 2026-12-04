@@ -67,7 +67,7 @@ only its `VITE_*` entries. **`.env` holds live credentials and is gitignored. Ne
 | `DATABASE_URL` | yes | Neon JDBC URL: `jdbc:postgresql://ep-….<region>.aws.neon.tech/<db>?sslmode=require`. Use the **direct** host, not `-pooler` (Flyway's migration lock needs a session) |
 | `DATABASE_USER`, `DATABASE_PASSWORD` | yes | Neon role and password. `neondb_owner` can create the `vector` extension; a restricted role needs it enabled once in Neon's SQL Editor |
 | `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | yes* | Read by the AWS SDK. *Or any source in the SDK's default chain: profile, SSO, instance role. `AWS_SESSION_TOKEN` for temporary keys |
-| `BEDROCK_EMBEDDING_MODEL_ID` | yes | `amazon.titan-embed-text-v2:0` (1024 dimensions, matching the `vector(1024)` column) |
+| `BEDROCK_EMBEDDING_MODEL_ID` | yes | `amazon.titan-embed-text-v2:0` (1024 dimensions, matching the `vector(1024)` column). `cohere.embed-english-v3` or `cohere.embed-multilingual-v3` also work, e.g. on accounts that can't call Titan. After changing the model, re-upload every document |
 | `BEDROCK_LLM_MODEL_ID` | yes | A Claude **inference profile** your account can call, e.g. `global.anthropic.claude-haiku-5-5`. List yours with `aws bedrock list-inference-profiles`. Not hard-coded |
 | `JWT_SECRET` | yes | At least 32 random bytes (`openssl rand -base64 48`). The app refuses to start with a shorter one |
 | `APP_BASE_URL` | yes | The frontend's URL (default `http://localhost:5173`). Used for CORS and to build each assistant's public link |
@@ -339,6 +339,13 @@ The model is **Amazon Titan Text Embeddings v2** (`amazon.titan-embed-text-v2:0`
 - vectors have 1024 dimensions and are normalized;
 - they are stored in a pgvector `vector(1024)` column;
 - chunks and questions are embedded the same way.
+
+**Cohere Embed v3** (`cohere.embed-english-v3`, `cohere.embed-multilingual-v3`) is supported as an
+alternative, for Bedrock accounts that can't call Titan. It also returns 1024 dimensions, so the
+schema is unchanged. Chunks are sent with `input_type: search_document` and questions with
+`search_query`, as Cohere recommends for retrieval. Vectors from the two models can't be compared,
+so after switching, delete and re-upload every document. `RETRIEVAL_MIN_SCORE` may also need
+recalibrating, because the two models' similarity scores have different ranges.
 
 ### Retrieval
 

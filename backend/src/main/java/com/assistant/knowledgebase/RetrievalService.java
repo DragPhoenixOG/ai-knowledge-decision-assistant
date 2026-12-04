@@ -73,7 +73,7 @@ public class RetrievalService {
     }
 
     public RetrievalResult search(UUID organizationId, String question) {
-        float[] queryEmbedding = embeddingClient.embed(question).vector();
+        float[] queryEmbedding = embeddingClient.embedQuery(question).vector();
 
         MapSqlParameterSource params = new MapSqlParameterSource()
             .addValue("organizationId", organizationId)
