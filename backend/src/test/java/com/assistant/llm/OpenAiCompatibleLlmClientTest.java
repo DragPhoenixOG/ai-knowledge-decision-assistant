@@ -103,6 +103,16 @@ class OpenAiCompatibleLlmClientTest {
     }
 
     @Test
+    void anUnsupportedModelIsNotAskedAgain() {
+        respond(400, "{\"error\": {\"message\": \"The model 'x' does not support the '/v1/chat/completions' API\"}}");
+
+        assertThatThrownBy(() -> client(true).understand("What time is breakfast?", CHUNKS))
+            .isInstanceOf(LlmException.class)
+            .hasMessageContaining("does not support");
+        assertThat(requests).hasSize(1);
+    }
+
+    @Test
     void structuredOutputCanBeTurnedOff() {
         respond(200, completion("{\"question_type\": \"direct_info\", \"decisions\": []}", "stop"));
 

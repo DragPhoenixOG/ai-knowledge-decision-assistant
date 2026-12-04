@@ -32,8 +32,8 @@ import org.springframework.util.StringUtils;
  * {@link AbstractLlmClient}); only the wire format differs. Request: {@code model},
  * {@code max_tokens}, a system and a user message, and for the decomposition call a
  * {@code response_format} JSON schema when structured outputs are on. If the model rejects
- * {@code response_format} (HTTP 400), the call is repeated once without it and the reply is
- * parsed defensively, as for any free-text JSON. Response: {@code choices[0].message.content};
+ * {@code response_format} (an HTTP 400 that names it), the call is repeated once without it
+ * and the reply is parsed defensively, as for any free-text JSON. Response: {@code choices[0].message.content};
  * a {@code <think>...</think>} block some reasoning models put first is removed.
  * {@code finish_reason} {@code length} counts as truncated and {@code content_filter} as a refusal.
  *
@@ -93,7 +93,7 @@ public class OpenAiCompatibleLlmClient extends AbstractLlmClient {
         long started = System.nanoTime();
 
         HttpResponse<String> response = send(purpose, body(modelId, system, user, schema));
-        if (schema != null && response.statusCode() == 400) {
+        if (schema != null && rejectsSchema(response)) {
             log.warn("LLM {}: model {} rejected response_format (HTTP 400); retrying without a schema", purpose, modelId);
             response = send(purpose, body(modelId, system, user, null));
         }
@@ -188,6 +188,13 @@ public class OpenAiCompatibleLlmClient extends AbstractLlmClient {
             case "content_filter" -> "refusal";
             default -> finishReason;
         };
+    }
+
+    /** A 400 whose error is about the schema, not e.g. an unknown model or an unsupported API. */
+    private static boolean rejectsSchema(HttpResponse<String> response) {
+        String body = response.body() == null ? "" : response.body().toLowerCase(java.util.Locale.ROOT);
+        return response.statusCode() == 400
+            && (body.contains("response_format") || body.contains("json_schema") || body.contains("structured"));
     }
 
     private static String abbreviate(String body) {
