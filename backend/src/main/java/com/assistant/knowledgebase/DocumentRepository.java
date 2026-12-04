@@ -32,6 +32,6 @@ public interface DocumentRepository extends JpaRepository<Document, UUID> {
         update Document d
            set d.status = com.assistant.knowledgebase.DocumentStatus.FAILED, d.errorMessage = :reason
          where d.status = com.assistant.knowledgebase.DocumentStatus.PROCESSING
-           and d.uploadedAt < :cutoff""")
+           and d.processingStartedAt < :cutoff""")
     int failStaleProcessing(@Param("cutoff") Instant cutoff, @Param("reason") String reason);
 }

@@ -27,6 +27,6 @@ public class AskController {
         if (request == null) {
             throw ApiException.badRequest("MALFORMED_REQUEST", "Request body is missing.");
         }
-        return pipeline.process(request.assistantToken(), request.question());
+        return pipeline.process(request.assistantToken(), request.question(), request.history());
     }
 }

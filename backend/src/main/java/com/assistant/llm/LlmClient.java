@@ -22,16 +22,30 @@ public interface LlmClient {
      * structured decisions (from the decision catalog) it calls for. Never throws on bad
      * model output: falls back to a direct-info decomposition instead.
      *
+     * @param history the visitor's earlier turns in this chat, oldest first; empty for a first
+     *                question. Lets the model read a follow-up such as "what do they do?".
      * @throws LlmException if the model can't be reached
      */
-    Decomposition understand(String question, List<RetrievedChunk> context);
+    Decomposition understand(String question, List<ConversationTurn> history, List<RetrievedChunk> context);
+
+    /** {@link #understand(String, List, List)} for a question without earlier turns. */
+    default Decomposition understand(String question, List<RetrievedChunk> context) {
+        return understand(question, List.of(), context);
+    }
 
     /**
      * LLM call #2: a grounded answer from the retrieved chunks and decision results, citing
      * sources as {@code DocumentName.pdf — Page N}; or {@link #NOT_IN_KNOWLEDGE_BASE}.
      *
+     * @param history the visitor's earlier turns, used only to understand the question
      * @throws LlmException if the model can't be reached
      */
-    String generateAnswer(String question, Decomposition decomposition, List<DecisionResult> decisions,
-                          List<RetrievedChunk> context);
+    String generateAnswer(String question, List<ConversationTurn> history, Decomposition decomposition,
+                          List<DecisionResult> decisions, List<RetrievedChunk> context);
+
+    /** {@link #generateAnswer(String, List, Decomposition, List, List)} without earlier turns. */
+    default String generateAnswer(String question, Decomposition decomposition, List<DecisionResult> decisions,
+                                  List<RetrievedChunk> context) {
+        return generateAnswer(question, List.of(), decomposition, decisions, context);
+    }
 }

@@ -11,7 +11,11 @@
  *   data-position   "right" (default) or "left".
  *
  * Self-contained: no dependencies, renders inside a Shadow DOM so the host page's CSS
- * can't affect it (and vice versa). Answers are inserted as text, never as HTML.
+ * can't affect it (and vice versa). Answers are inserted as text, never as HTML: their light
+ * formatting (paragraphs, "- " lists, **bold**, [1] source markers) is built as DOM nodes.
+ *
+ * Remembers the conversation while the page is open: the last few questions and answers are
+ * sent with each question, so a follow-up such as "what do they do?" is understood.
  */
 (function () {
   'use strict';
@@ -36,6 +40,7 @@
   var position = script.getAttribute('data-position') === 'left' ? 'left' : 'right';
   var customTitle = script.getAttribute('data-title');
   var REQUEST_TIMEOUT_MS = 90000;
+  var MAX_HISTORY_TURNS = 3;
 
   // ------------------------------------------------------------------ styles
 
@@ -57,6 +62,9 @@
     'header .title { font-weight: 600; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }',
     'header .subtitle { font-size: 12px; opacity: .85; }',
     '.close { background: transparent; border: 0; color: #fff; font-size: 22px; line-height: 1; cursor: pointer; padding: 0 4px; }',
+    '.restart { background: rgba(255,255,255,.18); border: 0; color: #fff; font: inherit; font-size: 12px; border-radius: 6px;',
+    '  padding: 3px 8px; cursor: pointer; margin-top: 1px; }',
+    '.restart:hover { background: rgba(255,255,255,.3); } .restart[hidden] { display: none; }',
     '.messages { flex: 1; overflow-y: auto; list-style: none; margin: 0; padding: 14px; background: #f8fafc; display: flex; flex-direction: column; gap: 10px; }',
     '.msg { max-width: 88%; padding: 9px 12px; border-radius: 12px; white-space: pre-wrap; word-wrap: break-word; }',
     '.msg.user { align-self: flex-end; background: var(--accent); color: #fff; border-bottom-right-radius: 4px; }',
@@ -64,8 +72,23 @@
     '.msg.notfound { background: #f3f4f6; border-color: #e5e7eb; color: #4b5563; }',
     '.msg.error { background: #fef2f2; border-color: #fecaca; color: #991b1b; }',
     '.label { display: block; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: #6b7280; margin-bottom: 3px; }',
-    '.refs { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; white-space: normal; }',
-    '.ref { font-size: 12px; background: #eef2ff; color: #3730a3; border: 1px solid #e0e7ff; border-radius: 999px; padding: 2px 9px; }',
+    '.msg.bot.formatted { white-space: normal; }',
+    '.answer p { margin: 0 0 6px; } .answer p:last-child { margin-bottom: 0; }',
+    '.answer ul, .answer ol { margin: 0 0 6px; padding-left: 18px; } .answer li { margin: 2px 0; }',
+    '.answer ul { list-style: disc; } .answer ol { list-style: decimal; }',
+    '.answer strong { font-weight: 600; color: #111827; }',
+    '.cite { display: inline-block; min-width: 16px; height: 16px; line-height: 16px; padding: 0 4px; margin: 0 1px;',
+    '  border-radius: 4px; background: #eef2ff; color: #3730a3; font-size: 10px; font-weight: 600; text-align: center;',
+    '  text-decoration: none; vertical-align: super; }',
+    '.cite:hover { background: var(--accent); color: #fff; }',
+    '.sources { margin-top: 8px; padding-top: 6px; border-top: 1px solid #e5e7eb; }',
+    '.refs { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }',
+    '.ref { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #374151; text-decoration: none;',
+    '  border-radius: 6px; padding: 2px 4px; }',
+    'a.ref:hover { background: #f3f4f6; color: #1f2937; }',
+    '.ref .num { flex: none; width: 18px; height: 18px; border-radius: 4px; background: #eef2ff; color: #3730a3;',
+    '  font-size: 11px; font-weight: 600; display: grid; place-items: center; }',
+    '.ref .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .ref .pg { flex: none; color: #9ca3af; }',
     '.typing { display: inline-flex; gap: 4px; }',
     '.typing span { width: 6px; height: 6px; border-radius: 50%; background: #9ca3af; animation: blink 1.2s infinite both; }',
     '.typing span:nth-child(2) { animation-delay: .2s; } .typing span:nth-child(3) { animation-delay: .4s; }',
@@ -96,6 +119,7 @@
     '    <header>' +
     '      <div class="titles"><div class="title" id="aka-title">Ask a question</div>' +
     '        <div class="subtitle">Answers come from this organization\'s documents</div></div>' +
+    '      <button class="restart" type="button" title="Start a new conversation" hidden>New chat</button>' +
     '      <button class="close" type="button" aria-label="Close chat">&times;</button>' +
     '    </header>' +
     '    <ol class="messages" aria-live="polite"></ol>' +
@@ -111,6 +135,7 @@
   var panel = shadow.querySelector('.panel');
   var launcher = shadow.querySelector('.launcher');
   var closeButton = shadow.querySelector('.close');
+  var restartButton = shadow.querySelector('.restart');
   var titleEl = shadow.querySelector('.title');
   var messages = shadow.querySelector('.messages');
   var form = shadow.querySelector('form');
@@ -119,6 +144,7 @@
 
   var opened = false;
   var busy = false;
+  var history = []; // { question, answer } for each answered question, oldest first
 
   function mount() {
     document.body.appendChild(host);
@@ -142,6 +168,14 @@
   }
 
   launcher.addEventListener('click', function () { setOpen(panel.hidden); });
+  restartButton.addEventListener('click', function () {
+    if (busy) return;
+    history = [];
+    while (messages.firstChild) messages.removeChild(messages.firstChild);
+    restartButton.hidden = true;
+    greet();
+    input.focus();
+  });
   closeButton.addEventListener('click', function () { setOpen(false); launcher.focus(); });
   shadow.addEventListener('keydown', function (e) {
     if (e.key === 'Escape' && !panel.hidden) { setOpen(false); launcher.focus(); }
@@ -185,8 +219,13 @@
     var typing = addTyping();
     busy = true;
     setComposerEnabled(false);
-    request('POST', '/api/ask', { assistantToken: token, question: question })
-      .then(function (res) { typing.remove(); addBotMessage(res); })
+    request('POST', '/api/ask', { assistantToken: token, question: question, history: history.slice(-MAX_HISTORY_TURNS) })
+      .then(function (res) {
+        typing.remove();
+        addBotMessage(res);
+        history.push({ question: question, answer: res.answer || '' });
+        restartButton.hidden = false;
+      })
       .catch(function (err) { typing.remove(); addErrorMessage(err.message); })
       .then(function () { busy = false; setComposerEnabled(true); input.focus(); });
   }
@@ -210,29 +249,122 @@
   function addBotMessage(res) {
     var notFound = res.outcome === 'NOT_IN_KNOWLEDGE_BASE';
     var li = document.createElement('li');
-    li.className = 'msg bot' + (notFound ? ' notfound' : '');
+    li.className = 'msg bot' + (notFound ? ' notfound' : ' formatted');
     if (notFound) {
       var label = document.createElement('span');
       label.className = 'label';
       label.textContent = 'Not in the knowledge base';
       li.appendChild(label);
-    }
-    li.appendChild(document.createTextNode(res.answer || ''));
-    var refs = res.references || [];
-    if (refs.length) {
-      var ul = document.createElement('ul');
-      ul.className = 'refs';
-      ul.setAttribute('aria-label', 'Sources');
-      refs.forEach(function (ref) {
-        var chip = document.createElement('li');
-        chip.className = 'ref';
-        chip.textContent = ref.document + ' — Page ' + ref.page;
-        ul.appendChild(chip);
-      });
-      li.appendChild(ul);
+      li.appendChild(document.createTextNode(res.answer || ''));
+    } else {
+      var refs = res.references || [];
+      li.appendChild(renderAnswer(res.answer || '', refs));
+      if (refs.length) li.appendChild(renderSources(refs));
     }
     messages.appendChild(li);
     scrollToEnd();
+  }
+
+  // Paragraphs, "- " and "1. " lists, **bold** and [n] source markers, built as DOM nodes.
+  function renderAnswer(text, refs) {
+    var byNumber = {};
+    refs.forEach(function (ref) { if (ref.number) byNumber[ref.number] = ref; });
+    var root = document.createElement('div');
+    root.className = 'answer';
+    var block = null;
+    var blockKind = null;
+    text.split(/\r?\n/).forEach(function (raw) {
+      var line = raw.trim();
+      if (!line) { block = null; blockKind = null; return; }
+      var item = /^(?:[-*•]|(\d+)[.)])\s+(.*)$/.exec(line);
+      if (item) {
+        var kind = item[1] ? 'ol' : 'ul';
+        if (blockKind !== kind) { block = document.createElement(kind); blockKind = kind; root.appendChild(block); }
+        var li = document.createElement('li');
+        appendInline(li, item[2], byNumber);
+        block.appendChild(li);
+      } else {
+        if (blockKind !== 'p') { block = document.createElement('p'); blockKind = 'p'; root.appendChild(block); }
+        else block.appendChild(document.createElement('br'));
+        appendInline(block, line, byNumber);
+      }
+    });
+    return root;
+  }
+
+  function appendInline(parent, text, byNumber) {
+    var token = /\*\*(.+?)\*\*|\[(\d+)\]/g;
+    var last = 0;
+    var match;
+    while ((match = token.exec(text))) {
+      if (match.index > last) parent.appendChild(document.createTextNode(text.slice(last, match.index)));
+      if (match[1] !== undefined) {
+        var strong = document.createElement('strong');
+        strong.textContent = match[1];
+        parent.appendChild(strong);
+      } else {
+        var ref = byNumber[match[2]];
+        var url = ref && safeUrl(ref.url);
+        if (url) {
+          var a = document.createElement('a');
+          a.className = 'cite';
+          a.href = url;
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          a.title = (ref.title || ref.document) + ', page ' + ref.page;
+          a.textContent = String(ref.number);
+          parent.appendChild(a);
+        } else {
+          parent.appendChild(document.createTextNode(match[0]));
+        }
+      }
+      last = token.lastIndex;
+    }
+    if (last < text.length) parent.appendChild(document.createTextNode(text.slice(last)));
+  }
+
+  function renderSources(refs) {
+    var box = document.createElement('div');
+    box.className = 'sources';
+    var label = document.createElement('span');
+    label.className = 'label';
+    label.textContent = 'Sources';
+    box.appendChild(label);
+    var ol = document.createElement('ol');
+    ol.className = 'refs';
+    refs.forEach(function (ref, i) {
+      var li = document.createElement('li');
+      var url = safeUrl(ref.url);
+      var link = document.createElement(url ? 'a' : 'span');
+      link.className = 'ref';
+      if (url) {
+        link.href = url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.title = 'Open ' + ref.document + ' at page ' + ref.page;
+      }
+      var num = document.createElement('span');
+      num.className = 'num';
+      num.textContent = String(ref.number || i + 1);
+      var name = document.createElement('span');
+      name.className = 'name';
+      name.textContent = ref.title || ref.document;
+      var page = document.createElement('span');
+      page.className = 'pg';
+      page.textContent = '· p. ' + ref.page;
+      link.appendChild(num);
+      link.appendChild(name);
+      link.appendChild(page);
+      li.appendChild(link);
+      ol.appendChild(li);
+    });
+    box.appendChild(ol);
+    return box;
+  }
+
+  // Only web links are followed; anything else (javascript:, data:) is ignored.
+  function safeUrl(url) {
+    return typeof url === 'string' && /^https?:\/\//i.test(url) ? url : null;
   }
 
   function addErrorMessage(text) {

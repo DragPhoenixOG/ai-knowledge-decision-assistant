@@ -47,9 +47,9 @@ public class DocumentIngestionService {
         "No extractable text was found in this PDF. Scanned or image-only PDFs aren't supported (no OCR).";
     static final String EXTRACTION_FAILED_REASON = "Text could not be extracted from this PDF.";
     static final String EMBEDDING_FAILED_REASON =
-        "The embedding service (Amazon Bedrock) is unavailable or rejected the request. Please try again later.";
+        "The embedding service is unavailable or rejected the request. Retry once it is available again.";
     static final String UNEXPECTED_FAILURE_REASON =
-        "Processing failed due to an unexpected error. Delete the document and upload it again.";
+        "Processing failed due to an unexpected error. Retry, or delete the document and upload it again.";
 
     private final DocumentRepository documents;
     private final ChunkRepository chunks;
@@ -120,6 +120,50 @@ public class DocumentIngestionService {
         process(document, content);
 
         return tx.execute(status -> documents.findByIdAndOrganizationId(document.getId(), organizationId)
+            .map(d -> DocumentView.of(d, chunks.countByOrganizationIdAndDocumentId(organizationId, d.getId())))
+            .orElseThrow(() -> ApiException.notFound("DOCUMENT_NOT_FOUND", "The document was deleted during processing.")));
+    }
+
+    /**
+     * Processes a FAILED document again from the PDF stored at upload, e.g. after the embedding
+     * service was down. The document keeps its ID, name and place in the list; it ends READY, or
+     * FAILED with a new reason. Any other status is a 409, and so is a missing stored file.
+     */
+    public DocumentView retry(UUID organizationId, UUID documentId) {
+        Document document = tx.execute(status -> {
+            // Same lock as an upload: two retries of one document can't run at once.
+            organizations.findByIdForUpdate(organizationId)
+                .orElseThrow(() -> ApiException.unauthorized("UNAUTHORIZED", "This organization no longer exists."));
+            Document d = documents.findByIdAndOrganizationId(documentId, organizationId)
+                .orElseThrow(() -> ApiException.notFound("DOCUMENT_NOT_FOUND", "Document not found."));
+            if (d.getStatus() != DocumentStatus.FAILED) {
+                throw ApiException.conflict("DOCUMENT_NOT_FAILED", d.getStatus() == DocumentStatus.READY
+                    ? "This document is already processed." : "This document is still being processed.");
+            }
+            if (!storage.exists(organizationId, documentId)) {
+                throw ApiException.conflict("DOCUMENT_FILE_MISSING",
+                    "The original file is no longer stored. Delete the document and upload it again.");
+            }
+            chunks.deleteByOrganizationIdAndDocumentId(organizationId, documentId);
+            d.markRetrying();
+            return d;
+        });
+
+        byte[] content;
+        try {
+            content = storage.read(organizationId, documentId);
+        } catch (IOException e) {
+            log.error("Could not read the stored PDF of document {} (org {})", documentId, organizationId, e);
+            markFailed(document, UNEXPECTED_FAILURE_REASON);
+            return view(organizationId, documentId);
+        }
+        log.info("Retrying document {} (org {})", documentId, organizationId);
+        process(document, content);
+        return view(organizationId, documentId);
+    }
+
+    private DocumentView view(UUID organizationId, UUID documentId) {
+        return tx.execute(status -> documents.findByIdAndOrganizationId(documentId, organizationId)
             .map(d -> DocumentView.of(d, chunks.countByOrganizationIdAndDocumentId(organizationId, d.getId())))
             .orElseThrow(() -> ApiException.notFound("DOCUMENT_NOT_FOUND", "The document was deleted during processing.")));
     }

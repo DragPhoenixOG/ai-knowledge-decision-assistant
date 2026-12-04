@@ -15,4 +15,7 @@ public interface DocumentStorage {
     void delete(UUID organizationId, UUID documentId) throws IOException;
 
     boolean exists(UUID organizationId, UUID documentId);
+
+    /** The stored PDF. */
+    byte[] read(UUID organizationId, UUID documentId) throws IOException;
 }

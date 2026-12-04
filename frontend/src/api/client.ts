@@ -1,5 +1,5 @@
 import type {
-  Account, AskResponse, AssistantView, AuthResponse, DocumentList, DocumentView, PublicAssistantInfo, Usage,
+  Account, AskResponse, ConversationTurn, AssistantView, AuthResponse, DocumentList, DocumentView, PublicAssistantInfo, Usage,
 } from './types'
 
 export const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:8080').replace(/\/+$/, '')
@@ -100,6 +100,9 @@ export const api = {
   me: (signal?: AbortSignal) => request<Account>('/api/dashboard/me', { auth: true, signal }),
 
   documents: (signal?: AbortSignal) => request<DocumentList>('/api/dashboard/documents', { auth: true, signal }),
+  /** Processes a FAILED document again from its stored PDF; resolves with it READY or FAILED. */
+  retryDocument: (id: string) =>
+    request<DocumentView>(`/api/dashboard/documents/${encodeURIComponent(id)}/retry`, { method: 'POST', auth: true }),
   deleteDocument: (id: string) =>
     request<void>(`/api/dashboard/documents/${encodeURIComponent(id)}`, { method: 'DELETE', auth: true }),
 
@@ -111,8 +114,8 @@ export const api = {
 
   publicAssistant: (token: string, signal?: AbortSignal) =>
     request<PublicAssistantInfo>(`/api/public/assistants/${encodeURIComponent(token)}`, { signal }),
-  ask: (assistantToken: string, question: string) =>
-    request<AskResponse>('/api/ask', { method: 'POST', body: { assistantToken, question } }),
+  ask: (assistantToken: string, question: string, history: ConversationTurn[] = []) =>
+    request<AskResponse>('/api/ask', { method: 'POST', body: { assistantToken, question, history } }),
 }
 
 /**

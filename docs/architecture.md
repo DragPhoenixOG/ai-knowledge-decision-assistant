@@ -164,7 +164,10 @@ Step by step:
 3. **Retrieve.** Titan embeds the question. One SQL statement then scores that organization's
    chunks, combining vector similarity with Postgres full-text rank (0.7/0.3), and returns the
    top 5. If the best score is below 0.20, the visitor is told the documents don't cover the
-   question, and no model is called.
+   question, and no model is called. A follow-up question (one sent with `history`, the last
+   3 turns of the chat) is also searched together with the visitor's last two questions, and each
+   chunk keeps its better score, so "What do they do?" finds the page the earlier question was about.
+   Both LLM calls also see those turns, for working out what "they" refers to, never as a source.
 4. **LLM call #1, understand.** Claude receives the question, the excerpts (only so it can tell
    what the documents cover) and the decision catalog. It returns JSON constrained by a schema:
    - the question type;
@@ -181,10 +184,12 @@ Step by step:
    `DocumentName.pdf — Page N`) and the decision results (as JSON) into separate tagged blocks of
    the answer prompt. The system prompt tells Claude that a `DECIDED` value is the outcome, to be
    explained rather than re-evaluated.
-7. **LLM call #2, answer.** Claude writes a short plain-text answer that cites its sources. If
-   the excerpts don't contain the answer, it replies exactly `NOT_IN_KNOWLEDGE_BASE`.
-8. **References.** The response lists the retrieved pages the answer actually cites. A citation
-   the model invents never becomes a reference.
+7. **LLM call #2, answer.** Claude writes a short answer (paragraphs, `- ` bullets, `**bold**`
+   key facts) that cites its sources. If the excerpts don't contain the answer, it replies
+   exactly `NOT_IN_KNOWLEDGE_BASE`; a partial answer followed by that marker keeps the answer.
+8. **References.** The response lists the retrieved pages the answer actually cites, numbered.
+   Each citation in the text becomes a marker such as `[1]`, and each reference has a link that
+   opens the PDF at its page. A citation the model invents never becomes a reference.
 9. **Audit and respond.** The `qa_log` row stores the two halves separately:
    - `decomposition_json` is what the LLM produced;
    - `decisions_json` is what the rules produced.
@@ -221,7 +226,7 @@ sequenceDiagram
     E-->>I: 1024-dim vectors
     I->>DB: insert chunks, mark READY
     I-->>U: 201 {status: READY, pageCount, chunkCount}
-    Note over I,DB: Any failure after the insert → FAILED with a reason.<br/>A sweeper fails anything still PROCESSING after 15 min.
+    Note over I,DB: Any failure after the insert → FAILED with a reason.<br/>A sweeper fails anything still PROCESSING after 15 min.<br/>Retry re-processes a FAILED document from its stored PDF.
 ```
 
 Processing is synchronous (the request returns when the document is READY or FAILED), and

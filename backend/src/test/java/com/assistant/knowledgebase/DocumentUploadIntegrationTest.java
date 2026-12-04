@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -20,6 +21,8 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -31,6 +34,7 @@ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMock
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpHeaders;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -64,6 +68,8 @@ class DocumentUploadIntegrationTest {
     @Autowired private ChunkRepository chunks;
     @Autowired private DocumentStorage storage;
     @Autowired private FakeEmbeddingClient fakeEmbeddings;
+    @Autowired private StaleProcessingSweeper sweeper;
+    @Autowired private JdbcTemplate jdbc;
 
     private final List<UUID> createdOrgs = new ArrayList<>();
     private UUID orgA;
@@ -199,6 +205,76 @@ class DocumentUploadIntegrationTest {
     }
 
     // ---------------------------------------------------------------- helpers
+
+    @Test
+    void aFailedDocumentCanBeRetriedFromItsStoredPdf() throws Exception {
+        fakeEmbeddings.setFailing(true);
+        String body = upload(jwtA, "Expense_Policy.pdf", TestPdfs.pdfWithPages(2))
+            .andExpect(jsonPath("$.status").value("FAILED"))
+            .andReturn().getResponse().getContentAsString();
+        UUID docId = UUID.fromString(json.readTree(body).path("id").asText());
+
+        // Still failing: a retry fails again, with the reason, and can be retried again.
+        retry(jwtA, docId)
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.status").value("FAILED"))
+            .andExpect(jsonPath("$.errorMessage").value(DocumentIngestionService.EMBEDDING_FAILED_REASON));
+
+        fakeEmbeddings.setFailing(false);
+        retry(jwtB, docId)                                   // another organization's document
+            .andExpect(status().isNotFound())
+            .andExpect(jsonPath("$.error").value("DOCUMENT_NOT_FOUND"));
+        retry(jwtA, docId)
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.id").value(docId.toString()))
+            .andExpect(jsonPath("$.status").value("READY"))
+            .andExpect(jsonPath("$.errorMessage").doesNotExist())
+            .andExpect(jsonPath("$.chunkCount").value(org.hamcrest.Matchers.greaterThan(0)));
+        long chunkCount = chunks.countByOrganizationIdAndDocumentId(orgA, docId);
+
+        retry(jwtA, docId)                                   // only FAILED documents
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.error").value("DOCUMENT_NOT_FAILED"));
+        assertThat(chunks.countByOrganizationIdAndDocumentId(orgA, docId)).isEqualTo(chunkCount);
+        mvc.perform(get("/api/dashboard/documents").header(HttpHeaders.AUTHORIZATION, bearer(jwtA)))
+            .andExpect(jsonPath("$.documents.length()").value(1));
+    }
+
+    @Test
+    void aFailedDocumentWhoseFileIsGoneMustBeUploadedAgain() throws Exception {
+        String body = upload(jwtA, "Scanned.pdf", TestPdfs.pdf(List.of("")))
+            .andExpect(jsonPath("$.status").value("FAILED"))
+            .andReturn().getResponse().getContentAsString();
+        UUID docId = UUID.fromString(json.readTree(body).path("id").asText());
+        storage.delete(orgA, docId);
+
+        retry(jwtA, docId)
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.error").value("DOCUMENT_FILE_MISSING"));
+    }
+
+    @Test
+    void theStaleSweeperMeasuresFromTheLatestAttemptNotTheUpload() throws Exception {
+        String body = upload(jwtA, "Expense_Policy.pdf", TestPdfs.pdfWithPages(1))
+            .andExpect(jsonPath("$.status").value("READY"))
+            .andReturn().getResponse().getContentAsString();
+        UUID docId = UUID.fromString(json.readTree(body).path("id").asText());
+        // Uploaded long ago, but a retry started just now: not stale.
+        jdbc.update("update documents set status = 'PROCESSING', uploaded_at = ?, processing_started_at = now() "
+            + "where id = ?", java.sql.Timestamp.from(Instant.now().minus(Duration.ofDays(2))), docId);
+        sweeper.failStaleDocuments();
+        assertThat(documents.findById(docId)).get().extracting(Document::getStatus).isEqualTo(DocumentStatus.PROCESSING);
+
+        jdbc.update("update documents set processing_started_at = ? where id = ?",
+            java.sql.Timestamp.from(Instant.now().minus(Duration.ofHours(1))), docId);
+        sweeper.failStaleDocuments();
+        assertThat(documents.findById(docId)).get().extracting(Document::getStatus).isEqualTo(DocumentStatus.FAILED);
+    }
+
+    private ResultActions retry(String jwt, UUID docId) throws Exception {
+        return mvc.perform(post("/api/dashboard/documents/" + docId + "/retry")
+            .header(HttpHeaders.AUTHORIZATION, bearer(jwt)));
+    }
 
     private ResultActions upload(String jwt, String filename, byte[] content) throws Exception {
         return mvc.perform(multipart("/api/dashboard/documents")

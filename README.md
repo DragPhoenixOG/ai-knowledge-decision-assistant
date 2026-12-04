@@ -75,7 +75,8 @@ only its `VITE_*` entries. **`.env` holds live credentials and is gitignored. Ne
 | `JWT_SECRET` | yes | At least 32 random bytes (`openssl rand -base64 48`). The app refuses to start with a shorter one |
 | `APP_BASE_URL` | yes | The frontend's URL (default `http://localhost:5173`). Used for CORS and to build each assistant's public link |
 | `API_BASE_URL`, `VITE_API_BASE_URL` | no | The backend's public URL for embed snippets and the frontend (default `http://localhost:8080`) |
-| `RETRIEVAL_TOP_K`, `RETRIEVAL_MIN_SCORE` | no | Chunks per question (5) and the "no answer" threshold (0.20 with Bedrock embeddings, 0.40 with local ones); see [Retrieval](#retrieval) |
+| `RETRIEVAL_TOP_K`, `RETRIEVAL_MIN_SCORE` | no | Chunks per question (5) and the "no answer" threshold (0.20 with Bedrock embeddings, 0.35 with local ones); see [Retrieval](#retrieval) |
+| `ASK_HISTORY_TURNS` | no | Earlier questions and answers used to read a follow-up question (3; 0 turns memory off). See [Conversation memory](#conversation-memory) |
 | `BEDROCK_LLM_EFFORT`, `BEDROCK_LLM_STRUCTURED_OUTPUT` | no | Optional reasoning effort; structured outputs for LLM call #1 (on by default) |
 | `BEDROCK_ATTEMPT_TIMEOUT`, `BEDROCK_CALL_TIMEOUT` | no | Per attempt (60 s) and per call including the retry (130 s) |
 | `STORAGE_ROOT` | no | Where uploaded PDFs are stored (default `backend/storage`) |
@@ -316,6 +317,13 @@ upload request. Any failure after the row exists marks the document `FAILED` wit
 dashboard shows. A sweeper also fails anything left `PROCESSING` for 15 minutes, for example
 after a restart.
 
+A `FAILED` document has a **Retry** button (`POST /api/dashboard/documents/{id}/retry`). It
+processes the PDF stored at upload again, so a temporary failure such as an embedding outage
+needs no new upload; the document keeps its place and ends `READY` or `FAILED` with a new reason.
+An upload that never reached the server, or got a 5xx, can also be retried from its row in the
+upload list. Files the server rejected (wrong type, too large, too many pages) can't: they need
+a different file.
+
 | Check | Error code | HTTP |
 |---|---|---|
 | Organization already has 10 documents (checked under a row lock) | `DOCUMENT_LIMIT_EXCEEDED` | 409 |
@@ -362,9 +370,11 @@ the AWS Free plan. The model is a Maven dependency (about 25 MB), so there is no
   vectors, and the schema is unchanged.
 - Questions get BGE's retrieval instruction ("Represent this sentence for searching relevant
   passages: "); chunks are embedded as is.
-- Its similarity scores run higher than Titan's, so the default "no answer" threshold is **0.40**.
-  On the committed test data, every answerable question scored at least 0.43 and the uncovered
-  ones at most 0.41 (`LocalEmbeddingRetrievalIntegrationTest`).
+- Its similarity scores run higher than Titan's, so the default "no answer" threshold is **0.35**.
+  On the committed test data, every answerable question scores at least 0.43 and most uncovered
+  ones below 0.35. Three uncovered questions score above it (0.38 to 0.59); the answer model
+  replies "not in the knowledge base" for those. The threshold is set low on purpose, so that
+  vaguely worded questions still reach the model (`LocalEmbeddingRetrievalIntegrationTest`).
 - It is an English model, smaller than Titan; retrieval is good on this project's documents but
   Titan or Cohere remain the better choice where the account allows them.
 
@@ -411,7 +421,7 @@ hundred chunks, so every chunk is scored exactly.
 
 There are two layers:
 
-1. **Retrieval.** If the best hybrid score is below **0.20** (`RETRIEVAL_MIN_SCORE`; 0.40 with
+1. **Retrieval.** If the best hybrid score is below **0.20** (`RETRIEVAL_MIN_SCORE`; 0.35 with
    [local embeddings](#local-embeddings)), the
    question counts as not covered. The visitor gets *"I couldn't find the answer to that in
    {Organization}'s documents…"* with `outcome: NOT_IN_KNOWLEDGE_BASE`, and **neither LLM call
@@ -426,6 +436,26 @@ documents, `POST /api/dashboard/retrieval/preview` (with a dashboard JWT) shows 
 keyword and hybrid scores for a question, without calling the LLM. Questions your documents
 answer should land well above the threshold, and unrelated ones well below.
 
+### Conversation memory
+
+The widget and the assistant page keep the chat in the browser and send the last **3** questions
+and answers with each new question (`history` in `POST /api/ask`). The server stores no
+conversation. A follow-up such as "What do they do?" after "What is Ash Hospitality?" works
+because the history is used twice:
+
+1. **Retrieval.** A question with history is searched twice: on its own, and after the visitor's
+   last two questions ("What is Ash Hospitality? What do they do?"). Each chunk keeps its better
+   score. On the test data the follow-up scores 0.35 alone (not found) and 0.75 in context
+   (the About page). A question on a new topic still finds its own chunks through the first search.
+2. **Both LLM calls** get the turns in a `<conversation>` block. The prompts say what it is for:
+   working out what "they" or "that fee" refers to. It is **not a source**. Facts still come only
+   from the documents, and the visitor's own facts only from their own questions, never from
+   earlier answers.
+
+The history comes from the client, so it is untrusted. The server keeps only the last 3 turns,
+cuts earlier answers to 2,000 characters, and makes sure a turn can't close its prompt tags. Only
+the question itself is written to `qa_log`. **New chat** starts over.
+
 ### How page references are preserved
 
 1. PDFBox extracts **each page separately**, using PDF page numbers (1 = first page).
@@ -435,6 +465,19 @@ answer should land well above the threshold, and unrelated ones well below.
    that form.
 4. `Citations` matches the answer's citations against the chunks that were actually retrieved.
    Only those become `references`, so a page the model invents is never shown as a source.
+5. Each matched citation is replaced in the answer by a numbered marker, `[1]`, `[2]`, in order
+   of first mention. Each reference carries its `number`, a readable `title`
+   ("Booking and Cancellation Policy") and a `url` that opens the PDF at the page
+   (`…/documents/{id}#page=2`). The widget and the assistant page show the markers as small
+   links and list the sources below the answer.
+
+Answers use light formatting: short paragraphs, `- ` bullets, and `**bold**` for key amounts,
+times and outcomes. The clients render only that subset, building elements from the text; they
+never insert the answer as HTML.
+
+The PDF link is public, through the assistant token (`GET /api/public/assistants/{token}/documents/{id}`).
+Anyone with the token, which is in the embed snippet, can read the organization's `READY`
+documents. The answers already quote them to the same visitors; rotating the token retires the links.
 
 `TestDataIntegrationTest` checks this with the real test PDFs. One distinctive phrase per page
 (18 pages) must be found in a chunk on exactly that page.
@@ -686,14 +729,16 @@ Errors always use one shape: `{"error": "CODE", "message": "human-readable"}`.
 | `GET` | `/api/dashboard/me` | JWT | The organization's account details |
 | `GET` | `/api/dashboard/documents` | JWT | List documents (status, pages, size, chunks) and limits |
 | `POST` | `/api/dashboard/documents` | JWT | Upload a PDF (multipart `file`); processed before responding |
+| `POST` | `/api/dashboard/documents/{id}/retry` | JWT | Process a `FAILED` document again from its stored PDF; 409 `DOCUMENT_NOT_FAILED` otherwise |
 | `GET` | `/api/dashboard/documents/{id}` | JWT | One document; another organization's gets 404 |
 | `DELETE` | `/api/dashboard/documents/{id}` | JWT | Delete a document, its chunks and its file |
 | `GET` | `/api/dashboard/assistant` | JWT | Assistant token, public URL, `<script>` and `<iframe>` embed code |
 | `POST` | `/api/dashboard/assistant/regenerate` | JWT | Rotate the token; the old one stops working immediately |
 | `POST` | `/api/dashboard/retrieval/preview` | JWT | `{"question"}` → the chunks retrieval would use, with every score (no LLM call) |
 | `GET` | `/api/dashboard/usage` | JWT | Asked / answered / couldn't-answer counts, a 14-day series (UTC), the latest 20 questions |
-| `POST` | `/api/ask` | assistant token | `{"assistantToken","question"}` → `{answer, outcome, references, decisionsUsed}` |
+| `POST` | `/api/ask` | assistant token | `{"assistantToken","question","history"?}` → `{answer, outcome, references, decisionsUsed}`; `history` is `[{"question","answer"}]`, oldest first |
 | `GET` | `/api/public/assistants/{token}` | assistant token | The organization's display name, for the widget and public page |
+| `GET` | `/api/public/assistants/{token}/documents/{id}` | assistant token | A cited PDF, inline (the `url` of a reference) |
 | `GET` | `/widget.js` | public | The embeddable chat widget |
 | `GET` | `/actuator/health` | public | Health check |
 

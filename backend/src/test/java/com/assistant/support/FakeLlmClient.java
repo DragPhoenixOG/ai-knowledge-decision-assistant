@@ -3,6 +3,7 @@ package com.assistant.support;
 import com.assistant.decision.DecisionCatalog;
 import com.assistant.decision.DecisionResult;
 import com.assistant.knowledgebase.RetrievedChunk;
+import com.assistant.llm.ConversationTurn;
 import com.assistant.llm.Decomposition;
 import com.assistant.llm.LlmClient;
 import com.assistant.llm.LlmException;
@@ -43,11 +44,13 @@ public class FakeLlmClient implements LlmClient {
     private final AtomicReference<String> nextAnswer = new AtomicReference<>();
     private final AtomicReference<Decomposition> lastDecomposition = new AtomicReference<>();
     private final List<RetrievedChunk> contextSeen = new CopyOnWriteArrayList<>();
+    private final AtomicReference<List<ConversationTurn>> lastHistory = new AtomicReference<>(List.of());
 
     @Override
-    public Decomposition understand(String question, List<RetrievedChunk> context) {
+    public Decomposition understand(String question, List<ConversationTurn> history, List<RetrievedChunk> context) {
         understandCalls.incrementAndGet();
         contextSeen.addAll(context);
+        lastHistory.set(List.copyOf(history));
         failIfAsked();
         String q = question.toLowerCase(Locale.ROOT);
 
@@ -107,8 +110,8 @@ public class FakeLlmClient implements LlmClient {
     }
 
     @Override
-    public String generateAnswer(String question, Decomposition decomposition, List<DecisionResult> decisions,
-                                 List<RetrievedChunk> context) {
+    public String generateAnswer(String question, List<ConversationTurn> history, Decomposition decomposition,
+                                 List<DecisionResult> decisions, List<RetrievedChunk> context) {
         answerCalls.incrementAndGet();
         contextSeen.addAll(context);
         failIfAsked();
@@ -189,6 +192,11 @@ public class FakeLlmClient implements LlmClient {
         return lastDecomposition.get();
     }
 
+    /** The earlier turns passed with the last question. */
+    public List<ConversationTurn> lastHistory() {
+        return lastHistory.get();
+    }
+
     /** Every document excerpt passed to either call since the last {@link #reset}. */
     public List<RetrievedChunk> contextSeen() {
         return List.copyOf(contextSeen);
@@ -201,5 +209,6 @@ public class FakeLlmClient implements LlmClient {
         nextAnswer.set(null);
         lastDecomposition.set(null);
         contextSeen.clear();
+        lastHistory.set(List.of());
     }
 }

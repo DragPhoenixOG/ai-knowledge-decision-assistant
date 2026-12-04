@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { useParams } from 'react-router'
 import { ApiError, api } from '../api/client'
-import type { AskResponse, DecisionResult } from '../api/types'
-import { AlertIcon, FileIcon, InfoIcon, Logo, ScaleIcon, SendIcon } from '../components/icons'
+import type { AskResponse, ConversationTurn, DecisionResult } from '../api/types'
+import { AnswerText, SourceList } from '../components/AnswerText'
+import { AlertIcon, InfoIcon, Logo, RefreshIcon, ScaleIcon, SendIcon } from '../components/icons'
 import { Spinner, cx } from '../components/ui'
 import { decisionLabel, decisionValue } from '../lib/decisions'
 import { useResource } from '../lib/useResource'
 
 const MAX_QUESTION_LENGTH = 1000
+/** Earlier question/answer pairs sent with each question, so follow-ups ("what do they do?") make sense. */
+const MAX_HISTORY_TURNS = 3
 
 type Message =
   | { id: number; role: 'visitor'; text: string }
@@ -61,15 +64,16 @@ export function PublicAssistantPage() {
   return <Chat token={token} organizationName={info.data.organizationName} />
 }
 
-function Shell({ children, organizationName }: { children: ReactNode; organizationName?: string }) {
+function Shell({ children, organizationName, action }: { children: ReactNode; organizationName?: string; action?: ReactNode }) {
   return (
     <div className="flex h-dvh flex-col bg-white">
       <header className="flex shrink-0 items-center gap-3 border-b border-slate-200 px-4 py-3">
         <Logo size={30} />
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1">
           <p className="truncate text-sm font-semibold text-slate-900">{organizationName ? `${organizationName} assistant` : 'Assistant'}</p>
           <p className="text-xs text-slate-500">Answers come from {organizationName ? `${organizationName}'s` : 'the organization’s'} documents</p>
         </div>
+        {action}
       </header>
       {children}
     </div>
@@ -98,11 +102,12 @@ function Chat({ token, organizationName }: { token: string; organizationName: st
   async function ask(question: string) {
     const text = question.trim()
     if (!text || pending) return
+    const history = historyFrom(messages)
     setMessages((m) => [...m, { id: nextMessageId++, role: 'visitor', text }])
     setDraft('')
     setPending(true)
     try {
-      const response = await api.ask(token, text)
+      const response = await api.ask(token, text, history)
       setMessages((m) => [...m, { id: nextMessageId++, role: 'assistant', response }])
     } catch (e) {
       const message = e instanceof ApiError ? e.message : 'Something went wrong. Please try again.'
@@ -125,10 +130,22 @@ function Chat({ token, organizationName }: { token: string; organizationName: st
     }
   }
 
+  function newChat() {
+    setMessages([])
+    setDraft('')
+    input.current?.focus()
+  }
+
   const tooLong = draft.length > MAX_QUESTION_LENGTH
+  const newChatButton = messages.length > 0 && (
+    <button type="button" onClick={newChat} disabled={pending} title="Start a new conversation"
+      className="flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-600 ring-1 ring-slate-200 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50">
+      <RefreshIcon size={14} /> New chat
+    </button>
+  )
 
   return (
-    <Shell organizationName={organizationName}>
+    <Shell organizationName={organizationName} action={newChatButton}>
       <div className="flex-1 overflow-y-auto">
         <div className="mx-auto max-w-2xl space-y-4 px-4 py-6" aria-live="polite" aria-busy={pending}>
           <AssistantBubble>
@@ -211,30 +228,30 @@ function Answer({ response }: { response: AskResponse }) {
         <p className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-slate-500">
           <InfoIcon size={14} /> Not in the documents
         </p>
-        <p className="mt-1.5 whitespace-pre-wrap">{response.answer}</p>
+        <p className="mt-1.5">{response.answer}</p>
       </AssistantBubble>
     )
   }
   return (
     <AssistantBubble>
-      <p className="whitespace-pre-wrap leading-relaxed">{response.answer}</p>
-      {response.references.length > 0 && (
-        <div className="mt-3">
-          <p className="text-xs font-medium text-slate-500">Sources</p>
-          <ul className="mt-1.5 flex flex-wrap gap-1.5">
-            {response.references.map((r) => (
-              <li key={`${r.document}-${r.page}`}
-                className="inline-flex items-center gap-1.5 rounded-md bg-white px-2 py-1 text-xs font-medium text-slate-700 ring-1 ring-slate-200">
-                <FileIcon size={13} className="text-slate-400" />
-                {r.document} — Page {r.page}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+      <AnswerText text={response.answer} references={response.references} />
+      <SourceList references={response.references} />
       {response.decisionsUsed.length > 0 && <Decisions decisions={response.decisionsUsed} />}
     </AssistantBubble>
   )
+}
+
+/** The last few answered questions, oldest first; failed questions are left out. */
+function historyFrom(messages: Message[]): ConversationTurn[] {
+  const turns: ConversationTurn[] = []
+  for (let i = 0; i + 1 < messages.length; i++) {
+    const message = messages[i]
+    const next = messages[i + 1]
+    if (message.role === 'visitor' && next.role === 'assistant') {
+      turns.push({ question: message.text, answer: next.response.answer })
+    }
+  }
+  return turns.slice(-MAX_HISTORY_TURNS)
 }
 
 /** The rule-engine results behind the answer, collapsed by default. */

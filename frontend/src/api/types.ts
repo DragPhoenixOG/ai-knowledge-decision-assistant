@@ -54,9 +54,22 @@ export interface AssistantView {
   regeneratedAt: string | null
 }
 
+/** A cited page. Answers point at it with a marker such as "[1]". */
 export interface Reference {
+  /** The marker's number; 0 in answers logged before references were numbered. */
+  number: number
   document: string
+  /** Readable name, e.g. "Booking and Cancellation Policy"; null in older logged answers. */
+  title: string | null
   page: number
+  /** Opens the PDF at the page; null in older logged answers. */
+  url: string | null
+}
+
+/** One earlier exchange, sent with a follow-up question so the assistant can read it in context. */
+export interface ConversationTurn {
+  question: string
+  answer: string
 }
 
 export type DecisionStatus = 'DECIDED' | 'INSUFFICIENT_FACTS' | 'ERROR'

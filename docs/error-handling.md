@@ -110,9 +110,27 @@ stored reason shown in the dashboard; it never stays `PROCESSING`:
 |---|---|
 | No text layer (scanned PDF) | No extractable text was found in this PDF. Scanned or image-only PDFs aren't supported (no OCR). |
 | Text extraction error | Text could not be extracted from this PDF. |
-| Embedding call fails (after its retry) | The embedding service (Amazon Bedrock) is unavailable or rejected the request. Please try again later. |
-| Anything else | Processing failed due to an unexpected error. Delete the document and upload it again. |
-| Server stopped mid-processing (sweeper, every 5 min, after 15 min) | Processing was interrupted (the server restarted). Delete the document and upload it again. |
+| Embedding call fails (after its retry) | The embedding service is unavailable or rejected the request. Retry once it is available again. |
+| Anything else | Processing failed due to an unexpected error. Retry, or delete the document and upload it again. |
+| Server stopped mid-processing (sweeper, every 5 min, after 15 min) | Processing was interrupted (the server restarted). Retry to process it again. |
+
+### Retrying a failed document
+
+`POST /api/dashboard/documents/{id}/retry` (the **Retry** button on a `FAILED` row) processes the
+PDF stored at upload again: old chunks are removed, the document goes back to `PROCESSING`, and
+the request returns `READY` or `FAILED` with a fresh reason, exactly like an upload. The sweeper
+measures its 15 minutes from the latest attempt (`processing_started_at`), so a retry of an old
+document is not failed at once.
+
+| Case | Status | Code |
+|---|---|---|
+| The document is not `FAILED` (it is `READY` or still `PROCESSING`) | 409 | `DOCUMENT_NOT_FAILED` |
+| Its stored PDF is gone | 409 | `DOCUMENT_FILE_MISSING` (delete it and upload again) |
+| Another organization's document, or none | 404 | `DOCUMENT_NOT_FOUND` |
+
+Uploads that never reached the server, or got a 5xx, 408 or 429, can be retried from the upload
+list in the browser. A file the server rejected (type, size, pages, limit) can't: it needs a
+different file.
 
 ## Running the checklist by hand
 

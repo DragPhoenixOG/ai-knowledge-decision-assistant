@@ -1,8 +1,12 @@
 package com.assistant.knowledgebase;
 
 import com.assistant.config.AppProperties;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
@@ -63,6 +67,9 @@ public class RetrievalService {
          LIMIT :topK
         """;
 
+    /** Earlier questions added to a follow-up's search; more would drown out the new question. */
+    static final int FOLLOW_UP_CONTEXT_QUESTIONS = 2;
+
     private final EmbeddingClient embeddingClient;
     private final NamedParameterJdbcTemplate jdbc;
     private final AppProperties.Retrieval settings;
@@ -103,6 +110,39 @@ public class RetrievalService {
         boolean relevant = !chunks.isEmpty() && topScore >= minScore;
         log.debug("Retrieval for org {}: {} candidates, top score {} (min {}), relevant={}",
             organizationId, chunks.size(), topScore, minScore, relevant);
+        return new RetrievalResult(chunks, relevant, topScore, minScore);
+    }
+
+    /**
+     * Retrieval for a question asked after earlier ones in a chat. A follow-up such as "what do
+     * they do?" means little on its own, so it is searched twice: alone, and after the visitor's
+     * last {@value #FOLLOW_UP_CONTEXT_QUESTIONS} earlier questions. Each chunk keeps the better of
+     * its two scores, and the top-k of the union is returned. A question on a new topic still
+     * finds its chunks through the first search; a follow-up finds them through the second.
+     *
+     * @param earlierQuestions the visitor's earlier questions, oldest first; empty for a first question
+     */
+    public RetrievalResult search(UUID organizationId, String question, List<String> earlierQuestions) {
+        RetrievalResult alone = search(organizationId, question);
+        if (earlierQuestions.isEmpty()) {
+            return alone;
+        }
+        List<String> recent = earlierQuestions.subList(
+            Math.max(0, earlierQuestions.size() - FOLLOW_UP_CONTEXT_QUESTIONS), earlierQuestions.size());
+        RetrievalResult inContext = search(organizationId, String.join("\n", recent) + "\n" + question);
+
+        Map<UUID, RetrievedChunk> best = new LinkedHashMap<>();
+        Stream.concat(alone.candidates().stream(), inContext.candidates().stream())
+            .forEach(chunk -> best.merge(chunk.chunkId(), chunk, (a, b) -> a.score() >= b.score() ? a : b));
+        List<RetrievedChunk> chunks = best.values().stream()
+            .sorted(Comparator.comparingDouble(RetrievedChunk::score).reversed()
+                .thenComparing(RetrievedChunk::chunkId))
+            .limit(settings.topK())
+            .toList();
+        double topScore = chunks.isEmpty() ? 0 : chunks.get(0).score();
+        boolean relevant = !chunks.isEmpty() && topScore >= minScore;
+        log.debug("Follow-up retrieval for org {}: top score {} alone, {} in context, relevant={}",
+            organizationId, alone.topScore(), inContext.topScore(), relevant);
         return new RetrievalResult(chunks, relevant, topScore, minScore);
     }
 

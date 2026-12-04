@@ -4,7 +4,9 @@ import com.assistant.common.ApiException;
 import com.assistant.config.AppProperties;
 import com.assistant.decision.DecisionOrchestrator;
 import com.assistant.decision.DecisionResult;
+import com.assistant.llm.ConversationTurn;
 import com.assistant.knowledgebase.EmbeddingException;
+import com.assistant.knowledgebase.PublicDocumentLinks;
 import com.assistant.knowledgebase.RetrievalResult;
 import com.assistant.knowledgebase.RetrievalService;
 import com.assistant.knowledgebase.RetrievedChunk;
@@ -26,13 +28,16 @@ import org.springframework.stereotype.Service;
  *
  * <ol>
  *   <li>token → organization (401 if unknown)</li>
- *   <li>reject an empty or oversized question (400)</li>
- *   <li>hybrid retrieval over this organization's chunks only</li>
+ *   <li>reject an empty or oversized question (400); keep only the last few turns of the chat
+ *       history the client sent along</li>
+ *   <li>hybrid retrieval over this organization's chunks only (a follow-up question is also
+ *       searched together with the earlier questions)</li>
  *   <li>LLM call #1: decomposition (question type, facts, decisions needed)</li>
  *   <li>System 1: the rule engine runs the requested decisions, in parallel; none for most
  *       direct-information questions</li>
  *   <li>LLM call #2: the answer, grounded in the chunks and the decision results</li>
- *   <li>references: the retrieved pages the answer cites</li>
+ *   <li>references: the retrieved pages the answer cites, numbered: each citation in the text
+ *       becomes a marker such as [1] that links to the PDF page</li>
  *   <li>audit: {@code qa_log} and {@code usage_events}</li>
  *   <li>response: answer, references, decisionsUsed</li>
  * </ol>
@@ -51,19 +56,32 @@ public class AskPipelineService {
     private final LlmClient llm;
     private final DecisionOrchestrator decisionOrchestrator;
     private final AskAuditService audit;
+    private final PublicDocumentLinks documentLinks;
+    private final AppProperties.Ask settings;
     private final int maxQuestionLength;
 
     public AskPipelineService(AssistantService assistantService, RetrievalService retrievalService, LlmClient llm,
-                              DecisionOrchestrator decisionOrchestrator, AskAuditService audit, AppProperties props) {
+                              DecisionOrchestrator decisionOrchestrator, AskAuditService audit,
+                              PublicDocumentLinks documentLinks, AppProperties props) {
         this.assistantService = assistantService;
         this.retrievalService = retrievalService;
         this.llm = llm;
         this.decisionOrchestrator = decisionOrchestrator;
         this.audit = audit;
-        this.maxQuestionLength = props.ask().maxQuestionLength();
+        this.documentLinks = documentLinks;
+        this.settings = props.ask();
+        this.maxQuestionLength = settings.maxQuestionLength();
     }
 
     public AskResponse process(String assistantToken, String question) {
+        return process(assistantToken, question, List.of());
+    }
+
+    /**
+     * @param history the visitor's earlier turns in this chat, as the client sent them; may be
+     *                null. Used to understand a follow-up question, never as a source.
+     */
+    public AskResponse process(String assistantToken, String question, List<ConversationTurn> history) {
         // 1. Organization identification: the token is checked against the database on every call.
         ResolvedAssistant assistant = assistantService.resolveOrThrow(assistantToken);
 
@@ -71,13 +89,16 @@ public class AskPipelineService {
         String trimmed = validate(question);
         audit.questionAsked(assistant.organizationId());
 
+        List<ConversationTurn> earlier = ConversationHistory.clean(history, settings.maxHistoryTurns(),
+            maxQuestionLength, settings.maxHistoryAnswerLength());
+
         long start = System.nanoTime();
-        Run run = new Run(assistant, trimmed);
+        Run run = new Run(assistant, assistantToken, trimmed, earlier);
         try {
             AskResponse response = run.execute();
-            log.info("Ask for organization {}: {} in {} ms ({} decision(s), {} reference(s))",
+            log.info("Ask for organization {}: {} in {} ms ({} earlier turn(s), {} decision(s), {} reference(s))",
                 assistant.organizationId(), response.outcome(), (System.nanoTime() - start) / 1_000_000,
-                response.decisionsUsed().size(), response.references().size());
+                earlier.size(), response.decisionsUsed().size(), response.references().size());
             return response;
         } catch (RuntimeException e) {
             // The visitor gets a clean error from GlobalExceptionHandler; the row records
@@ -94,13 +115,18 @@ public class AskPipelineService {
     private final class Run {
 
         private final ResolvedAssistant assistant;
+        private final String assistantToken;
         private final String question;
+        private final List<ConversationTurn> history;
         private Decomposition decomposition;
         private List<DecisionResult> decisions;
 
-        private Run(ResolvedAssistant assistant, String question) {
+        private Run(ResolvedAssistant assistant, String assistantToken, String question,
+                    List<ConversationTurn> history) {
             this.assistant = assistant;
+            this.assistantToken = assistantToken;
             this.question = question;
+            this.history = history;
         }
 
         private AskResponse execute() {
@@ -108,7 +134,8 @@ public class AskPipelineService {
             //    "not in the knowledge base" without asking the LLM to improvise.
             RetrievalResult retrieval;
             try {
-                retrieval = retrievalService.search(assistant.organizationId(), question);
+                retrieval = retrievalService.search(assistant.organizationId(), question,
+                    ConversationHistory.questions(history));
             } catch (EmbeddingException e) {
                 // To a visitor any Bedrock outage is the same: one code, LLM_UNAVAILABLE.
                 throw new LlmException("Could not embed the question", e);
@@ -119,19 +146,22 @@ public class AskPipelineService {
             List<RetrievedChunk> chunks = retrieval.relevantChunks();
 
             // 4. LLM call #1: classify, extract facts, name the structured decisions needed.
-            decomposition = llm.understand(question, chunks);
+            decomposition = llm.understand(question, history, chunks);
 
             // 5. System 1: deterministic rules decide; empty when no decision was requested.
             decisions = decisionOrchestrator.run(decomposition);
 
             // 6. LLM call #2: grounded answer from the chunks and the decision results.
-            String answer = llm.generateAnswer(question, decomposition, decisions, chunks);
+            String answer = llm.generateAnswer(question, history, decomposition, decisions, chunks);
             if (LlmClient.NOT_IN_KNOWLEDGE_BASE.equals(answer)) {
                 return notInKnowledgeBase();
             }
 
-            // 7. References: the retrieved pages the answer actually cites.
-            List<Reference> references = Citations.referencesFor(answer, chunks);
+            // 7. References: the retrieved pages the answer cites, as numbered links.
+            Citations.Cited cited = Citations.cite(answer, chunks, page -> documentLinks.pageUrl(
+                assistantToken, page.documentId(), page.page()));
+            answer = cited.answer();
+            List<Reference> references = cited.references();
 
             // 8. Audit, then 9. respond.
             audit.questionFinished(assistant, question, decomposition, decisions, answer, references,

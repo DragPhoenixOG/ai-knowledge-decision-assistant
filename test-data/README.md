@@ -1,13 +1,14 @@
 # Test data
 
-There are two fictional organizations, each with its own documents, plus nineteen questions
-with their expected answers. The data is synthetic, written for this project, and contains no
-real people or institutions.
+There are three fictional organizations, each with its own documents. Acme and Globex come with
+nineteen questions and their expected answers. The data is synthetic, written for this project,
+and contains no real people or institutions.
 
 | | Organization | Documents | Questions |
 |---|---|---|---|
 | [`org-a/`](org-a/README.md) | **Acme University**: scholarships, attendance, academic calendar | 3 PDFs, 10 pages | A1–A12 |
 | [`org-b/`](org-b/README.md) | **Globex Corporation**: HR leave, remote work, expenses | 3 PDFs, 8 pages | B1–B7 |
+| [`org-c/`](org-c/) | **Ash Hospitality**: a hotel company's booking policy, house rules, services and an About page | 4 PDFs, 9 pages | C1–C11, in `LocalEmbeddingRetrievalIntegrationTest` |
 
 - [`test-questions.md`](test-questions.md) lists every question, with its category, the organization it is asked to, the expected outcome, the pages to cite, the decisions that should run (and their values), and what a good answer says.
 - [`test-questions.json`](test-questions.json) holds the same questions in machine-readable form, along with the two demo logins.

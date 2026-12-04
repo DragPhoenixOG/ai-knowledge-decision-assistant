@@ -223,7 +223,7 @@ function RecentQuestions({ items }: { items: Usage['recentQuestions'] }) {
             </div>
             {q.references.length > 0 && (
               <p className="mt-1 text-xs text-slate-500">
-                Sources: {q.references.map((r) => `${r.document} — Page ${r.page}`).join(' · ')}
+                Sources: {q.references.map((r) => `${r.number ? `[${r.number}] ` : ''}${r.document} — Page ${r.page}`).join(' · ')}
               </p>
             )}
             {q.outcome === 'FAILED' ? (

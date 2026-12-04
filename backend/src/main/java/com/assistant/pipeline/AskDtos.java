@@ -1,6 +1,7 @@
 package com.assistant.pipeline;
 
 import com.assistant.decision.DecisionResult;
+import com.assistant.llm.ConversationTurn;
 import java.util.List;
 
 /** Request/response bodies for the public POST /api/ask endpoint. */
@@ -9,7 +10,12 @@ public final class AskDtos {
     private AskDtos() {
     }
 
-    public record AskRequest(String assistantToken, String question) {
+    /**
+     * @param history the visitor's earlier questions and answers in this chat, oldest first;
+     *                optional. The server keeps no conversation: the client sends it back each
+     *                time, and only the last few turns are used.
+     */
+    public record AskRequest(String assistantToken, String question, List<ConversationTurn> history) {
     }
 
     /**
@@ -27,6 +33,15 @@ public final class AskDtos {
         NOT_IN_KNOWLEDGE_BASE
     }
 
-    public record Reference(String document, int page) {
+    /**
+     * One cited page.
+     *
+     * @param number   the marker in the answer that points here: 1 for "[1]"
+     * @param document the PDF's file name
+     * @param title    a readable name for it, without ".pdf" or underscores
+     * @param page     1-based page number
+     * @param url      opens the PDF at that page; public, through the assistant token
+     */
+    public record Reference(int number, String document, String title, int page, String url) {
     }
 }

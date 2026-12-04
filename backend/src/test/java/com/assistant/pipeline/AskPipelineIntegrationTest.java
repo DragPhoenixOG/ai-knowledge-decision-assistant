@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -11,6 +12,7 @@ import com.assistant.auth.AuthDtos.AuthResponse;
 import com.assistant.auth.AuthDtos.RegisterRequest;
 import com.assistant.auth.AuthService;
 import com.assistant.llm.LlmClient;
+import com.assistant.llm.ConversationTurn;
 import com.assistant.llm.QuestionType;
 import com.assistant.support.FakeAiConfig;
 import com.assistant.support.FakeLlmClient;
@@ -21,6 +23,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -107,10 +110,17 @@ class AskPipelineIntegrationTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.outcome").value("ANSWERED"))
             .andExpect(jsonPath("$.answer").value(Matchers.containsString("75 percent")))
-            .andExpect(jsonPath("$.answer").value(Matchers.containsString("Attendance_Policy.pdf — Page 2")))
+            // The model's "(Attendance_Policy.pdf — Page 2)" becomes a numbered marker.
+            .andExpect(jsonPath("$.answer").value(Matchers.endsWith(" [1]")))
+            .andExpect(jsonPath("$.answer").value(Matchers.not(Matchers.containsString(".pdf"))))
             .andExpect(jsonPath("$.references.length()").value(1))
+            .andExpect(jsonPath("$.references[0].number").value(1))
             .andExpect(jsonPath("$.references[0].document").value("Attendance_Policy.pdf"))
+            .andExpect(jsonPath("$.references[0].title").value("Attendance Policy"))
             .andExpect(jsonPath("$.references[0].page").value(2))
+            .andExpect(jsonPath("$.references[0].url").value(Matchers.allOf(
+                Matchers.startsWith("http://localhost:8080/api/public/assistants/" + acmeToken + "/documents/"),
+                Matchers.endsWith("#page=2"))))
             .andExpect(jsonPath("$.decisionsUsed").isEmpty());
 
         assertThat(fakeLlm.understandCalls()).isEqualTo(1);
@@ -288,6 +298,70 @@ class AskPipelineIntegrationTest {
         return rows.get(0);
     }
 
+    @Test
+    void aFollowUpIsSearchedWithTheEarlierQuestionAndTheLlmSeesTheConversation() throws Exception {
+        // On its own the follow-up matches nothing in the knowledge base.
+        ask(acmeToken, "When does it open?")
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.outcome").value("NOT_IN_KNOWLEDGE_BASE"));
+
+        List<Map<String, String>> history = List.of(
+            Map.of("question", "What are the attendance rules?", "answer", "At least 75 percent."),
+            Map.of("question", "What are the library rules?", "answer", "x".repeat(3000)));
+        ask(acmeToken, "When does it open?", history)
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.outcome").value("ANSWERED"))
+            .andExpect(jsonPath("$.references[0].document").value("Attendance_Policy.pdf"))
+            .andExpect(jsonPath("$.references[0].page").value(1));
+
+        assertThat(fakeLlm.lastHistory()).extracting(ConversationTurn::question)
+            .containsExactly("What are the attendance rules?", "What are the library rules?");
+        assertThat(fakeLlm.lastHistory().get(1).answer()).hasSize(2000 + " …".length());
+        // Only the question itself is logged, not the conversation.
+        assertThat(qaLogs.findTop20ByOrganizationIdOrderByCreatedAtDesc(acmeId)).extracting(QaLog::getQuestion)
+            .containsOnly("When does it open?");
+    }
+
+    @Test
+    void onlyTheLastThreeTurnsAreUsedAndMalformedOnesAreIgnored() throws Exception {
+        List<Map<String, String>> history = new ArrayList<>();
+        for (int i = 1; i <= 6; i++) {
+            history.add(Map.of("question", "Earlier question " + i));
+        }
+        history.add(Map.of("answer", "an answer without a question"));
+
+        ask(acmeToken, "What share of lectures must students attend?", history)
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.outcome").value("ANSWERED"));
+
+        assertThat(fakeLlm.lastHistory()).extracting(ConversationTurn::question)
+            .containsExactly("Earlier question 4", "Earlier question 5", "Earlier question 6");
+        assertThat(fakeLlm.lastHistory()).extracting(ConversationTurn::answer).containsOnly("");
+    }
+
+    @Test
+    void aReferenceLinkOpensTheCitedPdfForThatAssistantOnly() throws Exception {
+        String body = ask(acmeToken, "What share of lectures must students attend?")
+            .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        String url = json.readTree(body).path("references").get(0).path("url").asText();
+        String path = url.substring("http://localhost:8080".length(), url.indexOf('#'));
+
+        byte[] pdf = mvc.perform(get(path))
+            .andExpect(status().isOk())
+            .andExpect(header().string(HttpHeaders.CONTENT_TYPE, "application/pdf"))
+            .andExpect(header().string(HttpHeaders.CONTENT_DISPOSITION, Matchers.startsWith("inline")))
+            .andReturn().getResponse().getContentAsByteArray();
+        assertThat(new String(pdf, 0, 5, StandardCharsets.ISO_8859_1)).isEqualTo("%PDF-");
+
+        // Another organization's token can't open it, and an unknown token is rejected.
+        String globexToken = assistantService.getForOrganization(globex.organization().id()).token();
+        mvc.perform(get(path.replace(acmeToken, globexToken)))
+            .andExpect(status().isNotFound())
+            .andExpect(jsonPath("$.error").value("DOCUMENT_NOT_FOUND"));
+        mvc.perform(get(path.replace(acmeToken, "ast_unknown")))
+            .andExpect(status().isUnauthorized());
+    }
+
     private void assertUsage(long asked, long answered, long unable) {
         assertThat(usageEvents.countByOrganizationIdAndEventType(acmeId, UsageEventType.QUESTION_ASKED))
             .as("QUESTION_ASKED").isEqualTo(asked);
@@ -313,9 +387,16 @@ class AskPipelineIntegrationTest {
     }
 
     private ResultActions ask(String token, String question) throws Exception {
+        return ask(token, question, null);
+    }
+
+    private ResultActions ask(String token, String question, List<Map<String, String>> history) throws Exception {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("assistantToken", token);
         body.put("question", question);
+        if (history != null) {
+            body.put("history", history);
+        }
         return mvc.perform(post("/api/ask").contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(body)));
     }
 

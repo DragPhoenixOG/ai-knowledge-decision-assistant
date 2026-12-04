@@ -268,8 +268,9 @@ class ErrorHandlingChecklistIntegrationTest {
         // The server died mid-processing: the sweeper fails it once it is stale.
         UUID stuck = UUID.randomUUID();
         jdbc.update("""
-            INSERT INTO documents (id, organization_id, filename, page_count, size_bytes, status, uploaded_at)
-            VALUES (?, ?, 'Interrupted.pdf', 3, 1234, 'PROCESSING', now() - interval '1 hour')""",
+            INSERT INTO documents (id, organization_id, filename, page_count, size_bytes, status, uploaded_at,
+                                   processing_started_at)
+            VALUES (?, ?, 'Interrupted.pdf', 3, 1234, 'PROCESSING', now() - interval '1 hour', now() - interval '1 hour')""",
             stuck, org.organization().id());
         staleProcessingSweeper.failStaleDocuments();
 

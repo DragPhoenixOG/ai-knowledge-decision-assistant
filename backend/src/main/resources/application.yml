@@ -137,6 +137,11 @@ app:
 
   ask:
     max-question-length: 1000
+    # Conversation memory: the widget and the assistant page send the chat so far with each
+    # question. The last few turns help read a follow-up ("what do they do?"); older ones are
+    # ignored, and earlier answers are cut to this length. 0 turns turns memory off.
+    max-history-turns: ${ASK_HISTORY_TURNS:3}
+    max-history-answer-length: 2000
 
   retrieval:
     # Chunks passed on to the LLM per question.
@@ -145,7 +150,7 @@ app:
     vector-weight: 0.7
     keyword-weight: 0.3
     # If the best chunk scores below this, the question is treated as not covered by the
-    # knowledge base. Unset: the embedding model's default (0.20 for Titan or Cohere, 0.40 for
+    # knowledge base. Unset: the embedding model's default (0.20 for Titan or Cohere, 0.35 for
     # the local model). Check real scores with POST /api/dashboard/retrieval/preview.
     min-score: ${RETRIEVAL_MIN_SCORE:}
 
