@@ -106,6 +106,15 @@ app:
     # model without structured-output support; the parser copes with free-form replies.
     llm-structured-output: ${BEDROCK_LLM_STRUCTURED_OUTPUT:true}
 
+  llm:
+    # Which API the two LLM calls use. bedrock (default): Claude through the AWS SDK's
+    # InvokeModel, signed with the IAM keys above. bedrock-openai: any model on Bedrock's
+    # OpenAI-compatible endpoint (e.g. deepseek.v3.2), authenticated with a Bedrock API key.
+    # Either way the model ID is BEDROCK_LLM_MODEL_ID; embeddings always use the IAM keys.
+    provider: ${LLM_PROVIDER:bedrock}
+    base-url: ${LLM_BASE_URL:https://bedrock-mantle.us-east-1.api.aws/v1}
+    api-key: ${AWS_BEARER_TOKEN_BEDROCK:}
+
   storage:
     # Uploaded PDFs are kept on local disk under {root}/{organizationId}/{documentId}.pdf.
     # Relative to the backend's working directory. (S3 would replace this in production.)

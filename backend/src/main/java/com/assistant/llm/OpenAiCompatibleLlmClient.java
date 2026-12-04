@@ -1,0 +1,197 @@
+package com.assistant.llm;
+
+import com.assistant.config.AppProperties;
+import com.assistant.config.LlmProviderProperties;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.regex.Pattern;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
+
+/**
+ * Any model on Amazon Bedrock's OpenAI-compatible Chat Completions endpoint
+ * ({@code LLM_PROVIDER=bedrock-openai}), e.g. DeepSeek, Kimi or Mistral through
+ * {@code https://bedrock-mantle.<region>.api.aws/v1}. Authenticates with a Bedrock API key
+ * ({@code AWS_BEARER_TOKEN_BEDROCK}) as a bearer token; the model is {@code BEDROCK_LLM_MODEL_ID}.
+ *
+ * <p>The prompts, parsing and refusal handling are the same as for Claude (see
+ * {@link AbstractLlmClient}); only the wire format differs. Request: {@code model},
+ * {@code max_tokens}, a system and a user message, and for the decomposition call a
+ * {@code response_format} JSON schema when structured outputs are on. If the model rejects
+ * {@code response_format} (HTTP 400), the call is repeated once without it and the reply is
+ * parsed defensively, as for any free-text JSON. Response: {@code choices[0].message.content};
+ * a {@code <think>...</think>} block some reasoning models put first is removed.
+ * {@code finish_reason} {@code length} counts as truncated and {@code content_filter} as a refusal.
+ *
+ * <p>Same failure policy as the AWS SDK client: throttling (429), 5xx and timeouts are retried
+ * once after a short backoff with jitter, within {@code BEDROCK_CALL_TIMEOUT}; every other
+ * error fails at once and becomes {@code LLM_UNAVAILABLE} for the visitor.
+ */
+@Component
+@ConditionalOnProperty(name = "app.llm.provider", havingValue = LlmProviderProperties.BEDROCK_OPENAI)
+public class OpenAiCompatibleLlmClient extends AbstractLlmClient {
+
+    private static final Logger log = LoggerFactory.getLogger(OpenAiCompatibleLlmClient.class);
+    private static final Pattern THINK_BLOCK = Pattern.compile("(?s)^\\s*<think>.*?</think>\\s*");
+    private static final int MAX_ERROR_BODY = 300;
+
+    private final HttpClient http;
+    private final URI endpoint;
+    private final String apiKey;
+    private final long backoffMillis;
+
+    @Autowired
+    public OpenAiCompatibleLlmClient(ObjectMapper objectMapper, PromptTemplates prompts, DecompositionParser parser,
+                                     AppProperties props, LlmProviderProperties provider) {
+        this(objectMapper, prompts, parser, props, provider, 500);
+    }
+
+    OpenAiCompatibleLlmClient(ObjectMapper objectMapper, PromptTemplates prompts, DecompositionParser parser,
+                              AppProperties props, LlmProviderProperties provider, long backoffMillis) {
+        super(objectMapper, prompts, parser, props);
+        String baseUrl = StringUtils.hasText(provider.baseUrl()) ? provider.baseUrl().strip() : "";
+        this.endpoint = baseUrl.isEmpty() ? null : URI.create(baseUrl.replaceAll("/+$", "") + "/chat/completions");
+        this.apiKey = provider.apiKey() == null ? "" : provider.apiKey().strip();
+        this.backoffMillis = backoffMillis;
+        this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+        if (endpoint == null) {
+            log.warn("LLM_BASE_URL is not set: questions will fail with LLM_UNAVAILABLE until it is.");
+        }
+        if (apiKey.isEmpty()) {
+            log.warn("AWS_BEARER_TOKEN_BEDROCK is not set: questions will fail with LLM_UNAVAILABLE until it is.");
+        }
+        if (!StringUtils.hasText(settings.llmModelId())) {
+            log.warn("BEDROCK_LLM_MODEL_ID is not set: questions will fail with LLM_UNAVAILABLE until it is.");
+        }
+        log.info("LLM provider: OpenAI-compatible endpoint {} with model {}", endpoint, settings.llmModelId());
+    }
+
+    @Override
+    protected Reply invoke(String purpose, String system, String user, Map<String, Object> schema) {
+        String modelId = settings.llmModelId();
+        if (!StringUtils.hasText(modelId)) {
+            throw new LlmException("BEDROCK_LLM_MODEL_ID is not set");
+        }
+        if (endpoint == null || apiKey.isEmpty()) {
+            throw new LlmException("LLM_BASE_URL and AWS_BEARER_TOKEN_BEDROCK must be set for LLM_PROVIDER=bedrock-openai");
+        }
+        log.debug("LLM {} prompt, user message:\n{}", purpose, user);
+        long started = System.nanoTime();
+
+        HttpResponse<String> response = send(purpose, body(modelId, system, user, schema));
+        if (schema != null && response.statusCode() == 400) {
+            log.warn("LLM {}: model {} rejected response_format (HTTP 400); retrying without a schema", purpose, modelId);
+            response = send(purpose, body(modelId, system, user, null));
+        }
+        if (response.statusCode() / 100 != 2) {
+            throw new LlmException("OpenAI-compatible " + purpose + " call to " + modelId + " failed: HTTP "
+                + response.statusCode() + " " + abbreviate(response.body()));
+        }
+
+        try {
+            JsonNode json = objectMapper.readTree(response.body());
+            JsonNode choice = json.path("choices").path(0);
+            String text = THINK_BLOCK.matcher(choice.path("message").path("content").asText("")).replaceFirst("");
+            Reply reply = new Reply(text, stopReason(choice.path("finish_reason").asText("")));
+            log.info("LLM {} call: model={} stop_reason={} input_tokens={} output_tokens={} in {} ms", purpose,
+                modelId, reply.stopReason(), json.path("usage").path("prompt_tokens").asInt(),
+                json.path("usage").path("completion_tokens").asInt(), (System.nanoTime() - started) / 1_000_000);
+            log.debug("LLM {} reply:\n{}", purpose, reply.text());
+            return reply;
+        } catch (IOException e) {
+            throw new LlmException("Could not read the OpenAI-compatible " + purpose + " response", e);
+        }
+    }
+
+    private String body(String modelId, String system, String user, Map<String, Object> schema) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("model", modelId);
+        body.put("max_tokens", settings.llmMaxTokens());
+        body.put("messages", List.of(
+            Map.of("role", "system", "content", system),
+            Map.of("role", "user", "content", user)));
+        if (schema != null) {
+            body.put("response_format", Map.of("type", "json_schema",
+                "json_schema", Map.of("name", "question_decomposition", "strict", true, "schema", schema)));
+        }
+        try {
+            return objectMapper.writeValueAsString(body);
+        } catch (IOException e) {
+            throw new IllegalStateException("Could not serialise the LLM request", e);
+        }
+    }
+
+    /** One call with at most one retry for throttling, 5xx and timeouts, within the call time limit. */
+    private HttpResponse<String> send(String purpose, String body) {
+        long deadline = System.nanoTime() + settings.callTimeout().toNanos();
+        HttpRequest request = HttpRequest.newBuilder(endpoint)
+            .timeout(settings.attemptTimeout())
+            .header("Authorization", "Bearer " + apiKey)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json")
+            .POST(HttpRequest.BodyPublishers.ofString(body))
+            .build();
+        for (int attempt = 1; ; attempt++) {
+            String failure;
+            try {
+                HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
+                int status = response.statusCode();
+                if (status != 429 && status / 100 != 5) {
+                    return response;
+                }
+                failure = "HTTP " + status + " " + abbreviate(response.body());
+                if (attempt >= 2) {
+                    return response;
+                }
+            } catch (IOException e) {
+                failure = e.getClass().getSimpleName() + (e.getMessage() == null ? "" : ": " + e.getMessage());
+                if (attempt >= 2) {
+                    throw new LlmException("OpenAI-compatible " + purpose + " call failed: " + failure, e);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new LlmException("OpenAI-compatible " + purpose + " call was interrupted", e);
+            }
+            long wait = backoffMillis + ThreadLocalRandom.current().nextLong(backoffMillis + 1);
+            if (System.nanoTime() + Duration.ofMillis(wait).plus(settings.attemptTimeout()).toNanos() > deadline) {
+                throw new LlmException("OpenAI-compatible " + purpose + " call failed and no time is left to retry: "
+                    + failure);
+            }
+            log.warn("LLM {} attempt {} failed ({}); retrying in {} ms", purpose, attempt, failure, wait);
+            try {
+                Thread.sleep(wait);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new LlmException("OpenAI-compatible " + purpose + " call was interrupted", e);
+            }
+        }
+    }
+
+    /** OpenAI finish reasons in the vocabulary {@link Reply} understands. */
+    private static String stopReason(String finishReason) {
+        return switch (finishReason) {
+            case "length" -> "max_tokens";
+            case "content_filter" -> "refusal";
+            default -> finishReason;
+        };
+    }
+
+    private static String abbreviate(String body) {
+        String s = body == null ? "" : body.replaceAll("\\s+", " ").strip();
+        return s.length() > MAX_ERROR_BODY ? s.substring(0, MAX_ERROR_BODY) + "..." : s;
+    }
+}

@@ -1,0 +1,230 @@
+package com.assistant.llm;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.assistant.config.AppProperties;
+import com.assistant.config.LlmProviderProperties;
+import com.assistant.decision.DecisionResult;
+import com.assistant.knowledgebase.RetrievedChunk;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpServer;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import software.amazon.awssdk.services.bedrockruntime.BedrockRuntimeClient;
+
+/**
+ * The OpenAI-compatible client against a local HTTP stub of the Chat Completions endpoint:
+ * the request it sends, how it reads replies and stop reasons, and its retry policy.
+ */
+class OpenAiCompatibleLlmClientTest {
+
+    private static final String MODEL = "deepseek.v3.2";
+    private static final String KEY = "test-bedrock-api-key";
+    private static final List<RetrievedChunk> CHUNKS = List.of(new RetrievedChunk(UUID.randomUUID(), UUID.randomUUID(),
+        "Guest_Conduct_and_House_Rules.pdf", 1, "A cleaning fee of INR 7,500 is charged for smoking in a room.",
+        0.6, 0.4, 0.54));
+
+    private final ObjectMapper json = new ObjectMapper();
+    private final Deque<int[]> statuses = new ArrayDeque<>();
+    private final Deque<String> bodies = new ArrayDeque<>();
+    private final List<JsonNode> requests = new ArrayList<>();
+    private final List<String> authorizations = new ArrayList<>();
+    private HttpServer server;
+
+    @BeforeEach
+    void start() throws IOException {
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/chat/completions", exchange -> {
+            requests.add(json.readTree(exchange.getRequestBody()));
+            authorizations.add(exchange.getRequestHeaders().getFirst("Authorization"));
+            int status = statuses.isEmpty() ? 200 : statuses.poll()[0];
+            byte[] body = (bodies.isEmpty() ? "{}" : bodies.poll()).getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(status, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+    }
+
+    @AfterEach
+    void stop() {
+        server.stop(0);
+    }
+
+    @Test
+    void decompositionSendsSystemAndUserMessagesWithASchemaAndTheBearerKey() {
+        respond(200, completion("{\"question_type\": \"policy\", \"intent\": \"smoking fee\", \"facts\": {\"topics\": [\"smoking\", \"penalty\"]}, \"decisions\": [\"policy_category\"]}", "stop"));
+
+        Decomposition d = client(true).understand("What is the penalty for smoking in my room?", CHUNKS);
+
+        assertThat(d.fallback()).isFalse();
+        assertThat(d.decisions()).containsExactly("policy_category");
+        assertThat(authorizations.get(0)).isEqualTo("Bearer " + KEY);
+        JsonNode body = requests.get(0);
+        assertThat(body.path("model").asText()).isEqualTo(MODEL);
+        assertThat(body.path("max_tokens").asInt()).isEqualTo(8192);
+        assertThat(body.path("messages").get(0).path("role").asText()).isEqualTo("system");
+        assertThat(body.path("messages").get(0).path("content").asText()).contains("policy_category");
+        assertThat(body.path("messages").get(1).path("role").asText()).isEqualTo("user");
+        assertThat(body.path("messages").get(1).path("content").asText())
+            .contains("What is the penalty for smoking in my room?")
+            .contains("source=\"Guest_Conduct_and_House_Rules.pdf — Page 1\"");
+        JsonNode format = body.path("response_format");
+        assertThat(format.path("type").asText()).isEqualTo("json_schema");
+        assertThat(format.path("json_schema").path("schema").path("type").asText()).isEqualTo("object");
+    }
+
+    @Test
+    void aModelThatRejectsTheSchemaIsAskedAgainWithoutIt() {
+        respond(400, "{\"error\": {\"message\": \"response_format is not supported\"}}");
+        respond(200, completion("Here you go: {\"question_type\": \"direct_info\", \"decisions\": []}", "stop"));
+
+        Decomposition d = client(true).understand("What time is breakfast?", CHUNKS);
+
+        assertThat(d.fallback()).isFalse();
+        assertThat(requests).hasSize(2);
+        assertThat(requests.get(0).has("response_format")).isTrue();
+        assertThat(requests.get(1).has("response_format")).isFalse();
+    }
+
+    @Test
+    void structuredOutputCanBeTurnedOff() {
+        respond(200, completion("{\"question_type\": \"direct_info\", \"decisions\": []}", "stop"));
+
+        client(false).understand("What time is breakfast?", CHUNKS);
+
+        assertThat(requests.get(0).has("response_format")).isFalse();
+    }
+
+    @Test
+    void answerTextIsReturnedWithoutALeadingThinkBlock() {
+        respond(200, completion("<think>The fee is on page 1.</think>\nSmoking in a room costs INR 7,500 "
+            + "(Guest_Conduct_and_House_Rules.pdf — Page 1).", "stop"));
+
+        String answer = client(true).generateAnswer("What is the penalty for smoking?",
+            Decomposition.fallback("test"), List.<DecisionResult>of(), CHUNKS);
+
+        assertThat(answer).isEqualTo("Smoking in a room costs INR 7,500 (Guest_Conduct_and_House_Rules.pdf — Page 1).");
+        assertThat(requests.get(0).has("response_format")).isFalse();
+    }
+
+    @Test
+    void finishReasonsMapOntoTruncationRefusalAndNotFound() {
+        respond(200, completion("Breakfast is from 07:00", "length"));
+        respond(200, completion("", "content_filter"));
+        respond(200, completion("NOT_IN_KNOWLEDGE_BASE", "stop"));
+        LlmClient client = client(true);
+
+        assertThat(answer(client)).isEqualTo("Breakfast is from 07:00 …");
+        assertThat(answer(client)).isEqualTo(LlmClient.NOT_IN_KNOWLEDGE_BASE);
+        assertThat(answer(client)).isEqualTo(LlmClient.NOT_IN_KNOWLEDGE_BASE);
+    }
+
+    @Test
+    void throttlingIsRetriedOnce() {
+        respond(429, "{\"error\": {\"message\": \"Too many requests\"}}");
+        respond(200, completion("Breakfast is from 07:00 to 11:00 on Sundays.", "stop"));
+
+        assertThat(answer(client(true))).isEqualTo("Breakfast is from 07:00 to 11:00 on Sundays.");
+        assertThat(requests).hasSize(2);
+    }
+
+    @Test
+    void aSecondServerErrorFails() {
+        respond(503, "{}");
+        respond(503, "{}");
+
+        assertThatThrownBy(() -> answer(client(true)))
+            .isInstanceOf(LlmException.class)
+            .hasMessageContaining("HTTP 503");
+        assertThat(requests).hasSize(2);
+    }
+
+    @Test
+    void aRejectedKeyFailsAtOnceAndTheKeyIsNeverInTheMessage() {
+        respond(401, "{\"error\": {\"message\": \"Invalid API key\"}}");
+
+        assertThatThrownBy(() -> answer(client(true)))
+            .isInstanceOf(LlmException.class)
+            .hasMessageContaining("HTTP 401")
+            .hasMessageNotContaining(KEY);
+        assertThat(requests).hasSize(1);
+    }
+
+    @Test
+    void aMissingKeyFailsWithoutCallingTheEndpoint() {
+        LlmClient client = new OpenAiCompatibleLlmClient(json, new PromptTemplates(), new DecompositionParser(json),
+            props(true), new LlmProviderProperties("bedrock-openai", baseUrl(), ""), 1);
+
+        assertThatThrownBy(() -> answer(client)).isInstanceOf(LlmException.class)
+            .hasMessageContaining("AWS_BEARER_TOKEN_BEDROCK");
+        assertThat(requests).isEmpty();
+    }
+
+    @Test
+    void theProviderSettingChoosesTheClient() {
+        ApplicationContextRunner runner = new ApplicationContextRunner()
+            .withBean(ObjectMapper.class, () -> json)
+            .withBean(PromptTemplates.class)
+            .withBean(DecompositionParser.class, () -> new DecompositionParser(json))
+            .withBean(AppProperties.class, () -> props(true))
+            .withBean(LlmProviderProperties.class, () -> new LlmProviderProperties("bedrock-openai", baseUrl(), KEY))
+            .withBean(BedrockRuntimeClient.class, () -> org.mockito.Mockito.mock(BedrockRuntimeClient.class))
+            .withUserConfiguration(BedrockLlmClient.class, OpenAiCompatibleLlmClient.class);
+
+        runner.run(context -> assertThat(context.getBean(LlmClient.class)).isInstanceOf(BedrockLlmClient.class));
+        runner.withPropertyValues("app.llm.provider=bedrock-openai")
+            .run(context -> assertThat(context.getBean(LlmClient.class)).isInstanceOf(OpenAiCompatibleLlmClient.class));
+    }
+
+    private String answer(LlmClient client) {
+        return client.generateAnswer("When is breakfast?", Decomposition.fallback("test"), List.of(), CHUNKS);
+    }
+
+    private LlmClient client(boolean structuredOutput) {
+        return new OpenAiCompatibleLlmClient(json, new PromptTemplates(), new DecompositionParser(json),
+            props(structuredOutput), new LlmProviderProperties("bedrock-openai", baseUrl(), KEY), 1);
+    }
+
+    private String baseUrl() {
+        return "http://127.0.0.1:" + server.getAddress().getPort() + "/v1/";
+    }
+
+    private static AppProperties props(boolean structuredOutput) {
+        return new AppProperties(null, null, null, null,
+            new AppProperties.Bedrock("cohere.embed-english-v3", MODEL, 8192, "", structuredOutput,
+                Duration.ofSeconds(5), Duration.ofSeconds(20)),
+            null, null, null, null, null);
+    }
+
+    private void respond(int status, String body) {
+        statuses.add(new int[] {status});
+        bodies.add(body);
+    }
+
+    private String completion(String content, String finishReason) {
+        try {
+            return json.writeValueAsString(Map.of(
+                "choices", List.of(Map.of("message", Map.of("role", "assistant", "content", content),
+                    "finish_reason", finishReason)),
+                "usage", Map.of("prompt_tokens", 900, "completion_tokens", 40)));
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+}

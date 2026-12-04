@@ -69,6 +69,8 @@ only its `VITE_*` entries. **`.env` holds live credentials and is gitignored. Ne
 | `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | yes* | Read by the AWS SDK. *Or any source in the SDK's default chain: profile, SSO, instance role. `AWS_SESSION_TOKEN` for temporary keys |
 | `BEDROCK_EMBEDDING_MODEL_ID` | yes | `amazon.titan-embed-text-v2:0` (1024 dimensions, matching the `vector(1024)` column). `cohere.embed-english-v3` or `cohere.embed-multilingual-v3` also work, e.g. on accounts that can't call Titan. After changing the model, re-upload every document |
 | `BEDROCK_LLM_MODEL_ID` | yes | A Claude **inference profile** your account can call, e.g. `global.anthropic.claude-haiku-5-5`. List yours with `aws bedrock list-inference-profiles`. Not hard-coded |
+| `LLM_PROVIDER` | no | `bedrock` (default): Claude via the AWS SDK. `bedrock-openai`: any model on Bedrock's OpenAI-compatible endpoint (e.g. `deepseek.v3.2`) with a Bedrock API key, for accounts that can't call Claude. See [LLM providers](#llm-providers) |
+| `LLM_BASE_URL`, `AWS_BEARER_TOKEN_BEDROCK` | with `bedrock-openai` | The endpoint (default `https://bedrock-mantle.us-east-1.api.aws/v1`) and the Bedrock API key. Embeddings still use the IAM keys |
 | `JWT_SECRET` | yes | At least 32 random bytes (`openssl rand -base64 48`). The app refuses to start with a shorter one |
 | `APP_BASE_URL` | yes | The frontend's URL (default `http://localhost:5173`). Used for CORS and to build each assistant's public link |
 | `API_BASE_URL`, `VITE_API_BASE_URL` | no | The backend's public URL for embed snippets and the frontend (default `http://localhost:8080`) |
@@ -346,6 +348,25 @@ schema is unchanged. Chunks are sent with `input_type: search_document` and ques
 `search_query`, as Cohere recommends for retrieval. Vectors from the two models can't be compared,
 so after switching, delete and re-upload every document. `RETRIEVAL_MIN_SCORE` may also need
 recalibrating, because the two models' similarity scores have different ranges.
+
+### LLM providers
+
+The two LLM calls (understanding the question, writing the answer) go through the `LlmClient`
+interface. Two implementations share the same prompts, decomposition parser, and handling of
+refusals, truncation and "not in the knowledge base" (`AbstractLlmClient`); `LLM_PROVIDER` picks one:
+
+| `LLM_PROVIDER` | Client | Calls | Auth |
+|---|---|---|---|
+| `bedrock` (default) | `BedrockLlmClient` | Claude, `InvokeModel` with an Anthropic Messages body | IAM keys (AWS SDK) |
+| `bedrock-openai` | `OpenAiCompatibleLlmClient` | any model on Bedrock's OpenAI-compatible Chat Completions endpoint, e.g. `deepseek.v3.2` | Bedrock API key (`AWS_BEARER_TOKEN_BEDROCK`) |
+
+The second exists because some AWS accounts, such as those on the AWS Free plan, are refused
+Claude on Bedrock (`ValidationException: Operation not allowed`) but can call open-weight models
+through the OpenAI-compatible endpoint. Both clients retry throttling, 5xx and timeouts once and
+turn every other failure into `LLM_UNAVAILABLE`. With `bedrock-openai`, the decomposition call asks
+for a JSON schema through `response_format`; a model that rejects it is asked again without one,
+and the reply is parsed defensively. Answer quality depends on the model chosen: the prompts were
+written for Claude.
 
 ### Retrieval
 
