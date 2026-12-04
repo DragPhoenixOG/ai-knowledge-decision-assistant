@@ -8,6 +8,7 @@ import com.assistant.llm.Decomposition;
 import com.assistant.llm.LlmClient;
 import com.assistant.llm.LlmException;
 import com.assistant.llm.QuestionType;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -21,6 +22,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -40,6 +42,11 @@ public class FakeLlmClient implements LlmClient {
     private static final Set<String> TOPIC_WORDS = Set.of("scholarship", "gpa", "attendance", "exam", "fee", "fees",
         "tuition", "leave", "expense", "remote", "misconduct", "penalty", "plagiarism", "appeal", "refund", "course", "grade");
 
+    /** How an answer written without decisions starts. */
+    public static final String PLAIN_ANSWER_PREFIX = "[Offline test answer] ";
+    /** How an answer written with decision results starts. */
+    public static final String DECISIONS_ANSWER_PREFIX = "[Offline test answer from the decisions] ";
+
     private final AtomicInteger understandCalls = new AtomicInteger();
     private final AtomicInteger answerCalls = new AtomicInteger();
     private final AtomicBoolean failing = new AtomicBoolean();
@@ -49,6 +56,7 @@ public class FakeLlmClient implements LlmClient {
     private final AtomicReference<CountDownLatch> answerStarted = new AtomicReference<>(new CountDownLatch(1));
     private final AtomicBoolean answerStartedDuringUnderstand = new AtomicBoolean();
     private final List<List<String>> answerDecisions = new CopyOnWriteArrayList<>();
+    private final AtomicReference<Duration> pausePerPiece = new AtomicReference<>(Duration.ZERO);
     private final AtomicReference<Decomposition> lastDecomposition = new AtomicReference<>();
     private final List<RetrievedChunk> contextSeen = new CopyOnWriteArrayList<>();
     private final AtomicReference<List<ConversationTurn>> lastHistory = new AtomicReference<>(List.of());
@@ -138,7 +146,8 @@ public class FakeLlmClient implements LlmClient {
             return NOT_IN_KNOWLEDGE_BASE;
         }
         RetrievedChunk best = context.get(0);
-        StringBuilder answer = new StringBuilder("[Offline test answer] ")
+        // Answers written with decisions say so, so a test can tell them from one written without.
+        StringBuilder answer = new StringBuilder(decisions.isEmpty() ? PLAIN_ANSWER_PREFIX : DECISIONS_ANSWER_PREFIX)
             .append(bestSentence(question, best.text())).append(" (").append(best.citation()).append(")");
         for (DecisionResult decision : decisions) {
             answer.append("\n- ").append(decision.name()).append(": ")
@@ -146,6 +155,30 @@ public class FakeLlmClient implements LlmClient {
                 .append(" (").append(decision.reason()).append(")");
         }
         return answer.toString();
+    }
+
+    /**
+     * The answer {@link #generateAnswer} gives, handed over word by word, with
+     * {@link #streamSlowly a pause} before each word if one is set. Cancelling the call (an
+     * interrupt) stops it, as with a real model.
+     */
+    @Override
+    public String streamAnswer(String question, List<ConversationTurn> history, List<DecisionResult> decisions,
+                               List<RetrievedChunk> context, Consumer<String> onText) {
+        String answer = generateAnswer(question, history, decisions, context);
+        for (String piece : answer.split("(?<=\\s)")) {
+            Duration pause = pausePerPiece.get();
+            if (!pause.isZero()) {
+                try {
+                    Thread.sleep(pause);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new LlmException("Answer cancelled");
+                }
+            }
+            onText.accept(piece);
+        }
+        return answer;
     }
 
     /**
@@ -207,6 +240,11 @@ public class FakeLlmClient implements LlmClient {
         cannedAnswer.set(answer);
     }
 
+    /** Streamed answers pause this long before each word, like a model writing. */
+    public void streamSlowly(Duration perWord) {
+        pausePerPiece.set(perWord);
+    }
+
     /** Only the answer call fails; call #1 still works. */
     public void setFailingAnswers(boolean failing) {
         failingAnswers.set(failing);
@@ -261,6 +299,7 @@ public class FakeLlmClient implements LlmClient {
         answerStarted.set(new CountDownLatch(1));
         answerStartedDuringUnderstand.set(false);
         answerDecisions.clear();
+        pausePerPiece.set(Duration.ZERO);
         lastDecomposition.set(null);
         contextSeen.clear();
         lastHistory.set(List.of());

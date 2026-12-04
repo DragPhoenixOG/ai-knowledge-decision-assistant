@@ -100,11 +100,28 @@ public class AskPipelineService {
         return process(assistantToken, question, List.of());
     }
 
+    /** A question that passed the checks of {@link #prepare} and has been counted as asked. */
+    public record Question(ResolvedAssistant assistant, String assistantToken, String text,
+                           List<ConversationTurn> history) {
+    }
+
     /**
      * @param history the visitor's earlier turns in this chat, as the client sent them; may be
      *                null. Used to understand a follow-up question, never as a source.
      */
     public AskResponse process(String assistantToken, String question, List<ConversationTurn> history) {
+        return answer(prepare(assistantToken, question, history), null);
+    }
+
+    /**
+     * Steps 1-2, which are quick and can be refused with an HTTP error before any answer is
+     * started: the organization behind the token (401) and the question itself (400). A
+     * question that passes is counted as asked.
+     *
+     * @param history the visitor's earlier turns in this chat, as the client sent them; may be
+     *                null. Used to understand a follow-up question, never as a source.
+     */
+    public Question prepare(String assistantToken, String question, List<ConversationTurn> history) {
         // 1. Organization identification: the token is checked against the database on every call.
         ResolvedAssistant assistant = assistantService.resolveOrThrow(assistantToken);
 
@@ -114,12 +131,22 @@ public class AskPipelineService {
 
         List<ConversationTurn> earlier = ConversationHistory.clean(history, settings.maxHistoryTurns(),
             maxQuestionLength, settings.maxHistoryAnswerLength());
+        return new Question(assistant, assistantToken, trimmed, earlier);
+    }
 
-        Run run = new Run(assistant, assistantToken, trimmed, earlier);
+    /**
+     * Steps 3-9 for a prepared question.
+     *
+     * @param listener receives the answer while it is being written; null if only the finished
+     *                 answer is wanted
+     */
+    public AskResponse answer(Question question, AnswerListener listener) {
+        ResolvedAssistant assistant = question.assistant();
+        Run run = new Run(assistant, question.assistantToken(), question.text(), question.history(), listener);
         try {
             AskResponse response = run.execute();
             log.info("Ask for organization {}: {} in {} ms ({} earlier turn(s), {} decision(s), {} reference(s); {})",
-                assistant.organizationId(), response.outcome(), run.elapsedMillis(), earlier.size(),
+                assistant.organizationId(), response.outcome(), run.elapsedMillis(), question.history().size(),
                 response.decisionsUsed().size(), response.references().size(), run.timings());
             return response;
         } catch (RuntimeException e) {
@@ -127,7 +154,7 @@ public class AskPipelineService {
             // how far the pipeline got (answer null = failed).
             log.warn("Ask for organization {} failed after {} ms ({}): {}", assistant.organizationId(),
                 run.elapsedMillis(), run.timings(), e.toString());
-            audit.questionFinished(assistant, trimmed, run.decomposition, run.decisions, null, null,
+            audit.questionFinished(assistant, question.text(), run.decomposition, run.decisions, null, null,
                 QaOutcome.FAILED);
             throw e;
         }
@@ -140,6 +167,7 @@ public class AskPipelineService {
         private final String assistantToken;
         private final String question;
         private final List<ConversationTurn> history;
+        private final AnswerListener listener;
         private Decomposition decomposition;
         private List<DecisionResult> decisions;
         // When each stage ended (System.nanoTime()); 0 = not reached.
@@ -150,11 +178,12 @@ public class AskPipelineService {
         private String answerMode = "";
 
         private Run(ResolvedAssistant assistant, String assistantToken, String question,
-                    List<ConversationTurn> history) {
+                    List<ConversationTurn> history, AnswerListener listener) {
             this.assistant = assistant;
             this.assistantToken = assistantToken;
             this.question = question;
             this.history = history;
+            this.listener = listener;
         }
 
         private AskResponse execute() {
@@ -175,8 +204,10 @@ public class AskPipelineService {
             retrieved = System.nanoTime();
 
             // 6 (early). LLM call #2 as it would be with no decisions, so it runs alongside call #1.
+            //    When streaming, its text is held back until it is known to be the one to show.
+            LiveAnswer earlyText = listener == null ? null : liveAnswer(chunks);
             Future<String> early = settings.parallelAnswer()
-                ? answerExecutor.submit(() -> llm.generateAnswer(question, history, List.of(), chunks))
+                ? answerExecutor.submit(() -> write(List.of(), chunks, earlyText))
                 : null;
             String answer;
             try {
@@ -191,13 +222,20 @@ public class AskPipelineService {
                 //    no decisions the early answer had exactly this prompt, so it is used as is.
                 if (early != null && decisions.isEmpty()) {
                     answerMode = "started in parallel";
+                    if (earlyText != null) {
+                        earlyText.open();
+                    }
                     answer = await(early);
                 } else {
                     if (early != null) {
                         early.cancel(true);
                         answerMode = "rewritten with the decisions";
                     }
-                    answer = llm.generateAnswer(question, history, decisions, chunks);
+                    LiveAnswer text = listener == null ? null : liveAnswer(chunks);
+                    if (text != null) {
+                        text.open();
+                    }
+                    answer = write(decisions, chunks, text);
                 }
                 answered = System.nanoTime();
             } finally {
@@ -229,6 +267,18 @@ public class AskPipelineService {
                 QaOutcome.NOT_IN_KNOWLEDGE_BASE);
             // Decisions are not returned: without a grounded answer they would be unexplained.
             return new AskResponse(message, Outcome.NOT_IN_KNOWLEDGE_BASE, List.of(), List.of());
+        }
+
+        /** LLM call #2, streamed into {@code text} if the visitor is watching it being written. */
+        private String write(List<DecisionResult> decisions, List<RetrievedChunk> chunks, LiveAnswer text) {
+            return text == null
+                ? llm.generateAnswer(question, history, decisions, chunks)
+                : llm.streamAnswer(question, history, decisions, chunks, text::append);
+        }
+
+        private LiveAnswer liveAnswer(List<RetrievedChunk> chunks) {
+            return new LiveAnswer(chunks, page -> documentLinks.pageUrl(assistantToken, page.documentId(), page.page()),
+                listener);
         }
 
         private long elapsedMillis() {

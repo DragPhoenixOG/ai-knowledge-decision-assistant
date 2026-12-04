@@ -93,6 +93,8 @@
     '.typing span { width: 6px; height: 6px; border-radius: 50%; background: #9ca3af; animation: blink 1.2s infinite both; }',
     '.typing span:nth-child(2) { animation-delay: .2s; } .typing span:nth-child(3) { animation-delay: .4s; }',
     '@keyframes blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }',
+    '.caret { display: inline-block; width: 6px; height: 13px; margin-left: 2px; vertical-align: -2px;',
+    '  border-radius: 2px; background: var(--accent); animation: blink 1s infinite; }',
     'form { display: flex; gap: 8px; padding: 10px; border-top: 1px solid #e5e7eb; background: #fff; }',
     'textarea { flex: 1; resize: none; border: 1px solid #d1d5db; border-radius: 10px; padding: 8px 10px; font: inherit;',
     '  max-height: 96px; min-height: 38px; }',
@@ -216,17 +218,27 @@
 
   function ask(question) {
     addMessage('user', question);
-    var typing = addTyping();
+    var pending = addTyping(); // the dots, then the answer as it is being written
     busy = true;
     setComposerEnabled(false);
-    request('POST', '/api/ask', { assistantToken: token, question: question, history: history.slice(-MAX_HISTORY_TURNS) })
+    askStream({ assistantToken: token, question: question, history: history.slice(-MAX_HISTORY_TURNS) },
+      function (soFar) {
+        var refs = soFar.references || [];
+        var li = document.createElement('li');
+        li.className = 'msg bot formatted';
+        li.appendChild(renderAnswer(soFar.text || '', refs, true));
+        if (refs.length) li.appendChild(renderSources(refs));
+        messages.replaceChild(li, pending);
+        pending = li;
+        scrollToEnd();
+      })
       .then(function (res) {
-        typing.remove();
+        pending.remove();
         addBotMessage(res);
         history.push({ question: question, answer: res.answer || '' });
         restartButton.hidden = false;
       })
-      .catch(function (err) { typing.remove(); addErrorMessage(err.message); })
+      .catch(function (err) { pending.remove(); addErrorMessage(err.message); })
       .then(function () { busy = false; setComposerEnabled(true); input.focus(); });
   }
 
@@ -266,7 +278,8 @@
   }
 
   // Paragraphs, "- " and "1. " lists, **bold** and [n] source markers, built as DOM nodes.
-  function renderAnswer(text, refs) {
+  // While streaming, a caret marks the end and an unclosed ** already shows as bold.
+  function renderAnswer(text, refs, streaming) {
     var byNumber = {};
     refs.forEach(function (ref) { if (ref.number) byNumber[ref.number] = ref; });
     var root = document.createElement('div');
@@ -281,18 +294,26 @@
         var kind = item[1] ? 'ol' : 'ul';
         if (blockKind !== kind) { block = document.createElement(kind); blockKind = kind; root.appendChild(block); }
         var li = document.createElement('li');
-        appendInline(li, item[2], byNumber);
+        appendInline(li, item[2], byNumber, streaming);
         block.appendChild(li);
       } else {
         if (blockKind !== 'p') { block = document.createElement('p'); blockKind = 'p'; root.appendChild(block); }
         else block.appendChild(document.createElement('br'));
-        appendInline(block, line, byNumber);
+        appendInline(block, line, byNumber, streaming);
       }
     });
+    if (streaming) {
+      var last = root.lastElementChild;
+      var end = last ? (last.tagName === 'P' ? last : last.lastElementChild || last) : root;
+      var caret = document.createElement('span');
+      caret.className = 'caret';
+      caret.setAttribute('aria-hidden', 'true');
+      end.appendChild(caret);
+    }
     return root;
   }
 
-  function appendInline(parent, text, byNumber) {
+  function appendInline(parent, text, byNumber, streaming) {
     var token = /\*\*(.+?)\*\*|\[(\d+)\]/g;
     var last = 0;
     var match;
@@ -320,7 +341,16 @@
       }
       last = token.lastIndex;
     }
-    if (last < text.length) parent.appendChild(document.createTextNode(text.slice(last)));
+    var rest = text.slice(last);
+    var openBold = streaming ? rest.indexOf('**') : -1;
+    if (openBold >= 0) {
+      if (openBold > 0) parent.appendChild(document.createTextNode(rest.slice(0, openBold)));
+      var bold = document.createElement('strong');
+      bold.textContent = rest.slice(openBold + 2);
+      parent.appendChild(bold);
+    } else if (rest) {
+      parent.appendChild(document.createTextNode(rest));
+    }
   }
 
   function renderSources(refs) {
@@ -386,6 +416,85 @@
   }
 
   // ------------------------------------------------------------------ network
+
+  // POST /api/ask/stream: the answer arrives as server-sent events while it is being written.
+  // "answer" events carry the whole answer so far (passed to onAnswer); "done" carries the same
+  // response as /api/ask; "error" the same error body. Problems found before the answer starts
+  // are ordinary JSON errors. Falls back to /api/ask on a server without the stream endpoint.
+  function askStream(body, onAnswer) {
+    var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    var timer = null;
+    function stillWaiting() { // no data for this long means the connection is stuck
+      if (timer) clearTimeout(timer);
+      if (controller) timer = setTimeout(function () { controller.abort(); }, REQUEST_TIMEOUT_MS);
+    }
+    stillWaiting();
+    var TOO_SLOW = 'The assistant took too long to respond. Please try again.';
+    var LOST = 'The connection was lost before the answer was finished. Please try again.';
+    var result = null;
+    var failure = null;
+    var buffer = '';
+    function take(text) {
+      buffer = (buffer + text).replace(/\r\n/g, '\n');
+      var end;
+      while ((end = buffer.indexOf('\n\n')) >= 0) {
+        var block = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        var name = 'message';
+        var data = [];
+        block.split('\n').forEach(function (line) {
+          if (line.indexOf('event:') === 0) name = line.slice(6).trim();
+          else if (line.indexOf('data:') === 0) data.push(line.slice(line.indexOf('data: ') === 0 ? 6 : 5));
+        });
+        if (!data.length) continue;
+        var payload;
+        try { payload = JSON.parse(data.join('\n')); } catch (e) { continue; }
+        if (name === 'answer' && !result && !failure) onAnswer(payload);
+        else if (name === 'done') result = payload;
+        else if (name === 'error') failure = new Error(payload.message || 'The assistant could not answer right now. Please try again.');
+      }
+    }
+    return fetch(apiBase + '/api/ask/stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream, application/json' },
+      body: JSON.stringify(body),
+      signal: controller ? controller.signal : undefined
+    })
+      .then(function (response) {
+        if (!response.ok) {
+          return response.json().catch(function () { return {}; }).then(function (data) {
+            if (response.status === 404 && data.error === 'NOT_FOUND') return request('POST', '/api/ask', body);
+            throw new Error(data.message || 'The assistant could not answer right now. Please try again.');
+          });
+        }
+        if (!response.body || !response.body.getReader) {
+          return response.text().then(function (text) { take(text + '\n\n'); return finish(); });
+        }
+        var reader = response.body.getReader();
+        var decoder = new TextDecoder();
+        function next() {
+          return reader.read().then(function (chunk) {
+            if (chunk.done) { take('\n\n'); return finish(); }
+            stillWaiting();
+            take(decoder.decode(chunk.value, { stream: true }));
+            if (failure || result) { reader.cancel().catch(function () {}); return finish(); }
+            return next();
+          }, function (err) {
+            throw new Error(err && err.name === 'AbortError' ? TOO_SLOW : LOST);
+          });
+        }
+        return next();
+      }, function (err) {
+        throw new Error(err && err.name === 'AbortError' ? TOO_SLOW : "Can't reach the assistant right now. Please try again later.");
+      })
+      .finally(function () { if (timer) clearTimeout(timer); });
+
+    function finish() {
+      if (failure) throw failure;
+      if (!result) throw new Error(LOST);
+      return result;
+    }
+  }
 
   function request(method, path, body) {
     var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;

@@ -88,6 +88,11 @@ Also in the same shape:
   including the Titan call that embeds the question: from the visitor's side it is all "the
   assistant is unavailable". The question is still audited (`qa_log.outcome = FAILED`,
   `usage_events` `UNABLE_TO_ANSWER`).
+- **When the answer is streamed** (`/api/ask/stream`): a failure before the stream starts is the
+  same JSON error. After that the HTTP status is already 200, so the failure arrives as an
+  `error` event with the same body, and the page and widget replace the half-written answer with
+  its message. A model call that fails after text was shown isn't retried, because the visitor
+  would see the text twice.
 - **What the log shows:** the full SDK exception, e.g.
   `Bedrock decomposition call to … failed: User: arn:aws:iam::… is not authorized to perform:
   bedrock:InvokeModel … (Service: BedrockRuntime, Status Code: 403, Request ID: …) (SDK Attempt

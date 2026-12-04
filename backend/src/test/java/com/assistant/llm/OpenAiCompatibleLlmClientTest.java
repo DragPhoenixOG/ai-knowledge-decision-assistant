@@ -23,6 +23,11 @@ import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -62,6 +67,7 @@ class OpenAiCompatibleLlmClientTest {
             exchange.getResponseBody().write(body);
             exchange.close();
         });
+        server.setExecutor(Executors.newCachedThreadPool());   // a held response mustn't block the next request
         server.start();
     }
 
@@ -283,23 +289,159 @@ class OpenAiCompatibleLlmClientTest {
             .run(context -> assertThat(context.getBean(LlmClient.class)).isInstanceOf(OpenAiCompatibleLlmClient.class));
     }
 
+    // ---------------------------------------------------------------- streaming
+
+    @Test
+    void aStreamedAnswerIsHandedOnPieceByPieceWhileTheModelIsStillWriting() throws Exception {
+        CountDownLatch firstPieceSeen = new CountDownLatch(1);
+        AtomicBoolean seenBeforeTheEnd = new AtomicBoolean();
+        server.createContext("/held/v1/chat/completions", exchange -> {
+            requests.add(json.readTree(exchange.getRequestBody()));
+            exchange.getResponseHeaders().add("Content-Type", "text/event-stream");
+            exchange.sendResponseHeaders(200, 0);
+            exchange.getResponseBody().write(sse("Breakfast is served ").getBytes(StandardCharsets.UTF_8));
+            exchange.getResponseBody().flush();
+            try {
+                // The rest only comes once the client has passed the first piece on.
+                seenBeforeTheEnd.set(firstPieceSeen.await(5, TimeUnit.SECONDS));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            exchange.getResponseBody().write((sse("from **07:00** (Hotel_Services.pdf — Page 1).")
+                + finish("stop")).getBytes(StandardCharsets.UTF_8));
+            exchange.close();
+        });
+        List<String> pieces = new CopyOnWriteArrayList<>();
+
+        String answer = client(true, "/held/v1/").streamAnswer("When is breakfast?", List.of(), List.of(), CHUNKS,
+            piece -> {
+                pieces.add(piece);
+                firstPieceSeen.countDown();
+            });
+
+        assertThat(seenBeforeTheEnd).as("the first piece was handed on before the answer was complete").isTrue();
+        assertThat(pieces).containsExactly("Breakfast is served ", "from **07:00** (Hotel_Services.pdf — Page 1).");
+        assertThat(answer).isEqualTo("Breakfast is served from **07:00** (Hotel_Services.pdf — Page 1).");
+        assertThat(requests.get(0).path("stream").asBoolean()).isTrue();
+        assertThat(requests.get(0).has("response_format")).isFalse();
+    }
+
+    @Test
+    void aStreamedAnswerFollowsTheSameNotFoundAndTruncationRules() {
+        respond(200, sse("NOT_IN_", "KNOWLEDGE_BASE") + finish("stop"));
+        respond(200, sse("Breakfast is from 07:00") + finish("length"));
+        LlmClient client = client(true);
+
+        assertThat(client.streamAnswer("Parking?", List.of(), List.of(), CHUNKS, piece -> { }))
+            .isEqualTo(LlmClient.NOT_IN_KNOWLEDGE_BASE);
+        assertThat(client.streamAnswer("Breakfast?", List.of(), List.of(), CHUNKS, piece -> { }))
+            .isEqualTo("Breakfast is from 07:00 …");
+    }
+
+    @Test
+    void throttlingBeforeTheStreamStartsIsRetriedOnce() {
+        respond(429, "{\"error\": {\"message\": \"Too many requests\"}}");
+        respond(200, sse("Breakfast is from 07:00.") + finish("stop"));
+        List<String> pieces = new ArrayList<>();
+
+        String answer = client(true).streamAnswer("Breakfast?", List.of(), List.of(), CHUNKS, pieces::add);
+
+        assertThat(answer).isEqualTo("Breakfast is from 07:00.");
+        assertThat(pieces).containsExactly("Breakfast is from 07:00.");
+        assertThat(requests).hasSize(2);
+    }
+
+    @Test
+    void aServerThatIgnoresStreamingStillAnswersInOnePiece() {
+        respond(200, completion("Breakfast is from 07:00.", "stop"));
+        List<String> pieces = new ArrayList<>();
+
+        String answer = client(true).streamAnswer("Breakfast?", List.of(), List.of(), CHUNKS, pieces::add);
+
+        assertThat(answer).isEqualTo("Breakfast is from 07:00.");
+        assertThat(pieces).containsExactly("Breakfast is from 07:00.");
+    }
+
+    @Test
+    void aStreamThatStallsFailsWithinTheCallTimeLimitAndIsNotRepeated() {
+        server.createContext("/stalled/v1/chat/completions", exchange -> {
+            requests.add(json.readTree(exchange.getRequestBody()));
+            exchange.sendResponseHeaders(200, 0);
+            exchange.getResponseBody().write(sse("Breakfast ").getBytes(StandardCharsets.UTF_8));
+            exchange.getResponseBody().flush();
+            try {
+                Thread.sleep(5_000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            exchange.close();
+        });
+        LlmClient client = new OpenAiCompatibleLlmClient(json, new PromptTemplates(), new DecompositionParser(json),
+            props(true, Duration.ofSeconds(1), Duration.ofSeconds(2)),
+            new LlmProviderProperties("bedrock-openai", baseUrl("/stalled/v1/"), KEY), 1);
+        List<String> pieces = new ArrayList<>();
+        long started = System.nanoTime();
+
+        assertThatThrownBy(() -> client.streamAnswer("Breakfast?", List.of(), List.of(), CHUNKS, pieces::add))
+            .isInstanceOf(LlmException.class).hasMessageContaining("did not finish within 2 s");
+
+        assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofMillis(4_000));
+        assertThat(pieces).containsExactly("Breakfast ");
+        assertThat(requests).as("text was already shown, so the call is not repeated").hasSize(1);
+    }
+
+    /** Server-sent event lines carrying the given pieces of text. */
+    private String sse(String... pieces) {
+        StringBuilder out = new StringBuilder();
+        for (String piece : pieces) {
+            out.append("data: ").append(write(Map.of("choices", List.of(Map.of("index", 0,
+                "delta", Map.of("content", piece)))))).append("\n\n");
+        }
+        return out.toString();
+    }
+
+    private String finish(String finishReason) {
+        return "data: " + write(Map.of("choices", List.of(Map.of("index", 0, "delta", Map.of(),
+            "finish_reason", finishReason)))) + "\n\ndata: [DONE]\n\n";
+    }
+
+    private String write(Object value) {
+        try {
+            return json.writeValueAsString(value);
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     private String answer(LlmClient client) {
         return client.generateAnswer("When is breakfast?", List.of(), CHUNKS);
     }
 
     private LlmClient client(boolean structuredOutput) {
+        return client(structuredOutput, "/v1/");
+    }
+
+    private LlmClient client(boolean structuredOutput, String path) {
         return new OpenAiCompatibleLlmClient(json, new PromptTemplates(), new DecompositionParser(json),
-            props(structuredOutput), new LlmProviderProperties("bedrock-openai", baseUrl(), KEY), 1);
+            props(structuredOutput), new LlmProviderProperties("bedrock-openai", baseUrl(path), KEY), 1);
     }
 
     private String baseUrl() {
-        return "http://127.0.0.1:" + server.getAddress().getPort() + "/v1/";
+        return baseUrl("/v1/");
+    }
+
+    private String baseUrl(String path) {
+        return "http://127.0.0.1:" + server.getAddress().getPort() + path;
     }
 
     private static AppProperties props(boolean structuredOutput) {
+        return props(structuredOutput, Duration.ofSeconds(5), Duration.ofSeconds(20));
+    }
+
+    private static AppProperties props(boolean structuredOutput, Duration attemptTimeout, Duration callTimeout) {
         return new AppProperties(null, null, null, null,
             new AppProperties.Bedrock("cohere.embed-english-v3", MODEL, 8192, "", structuredOutput,
-                Duration.ofSeconds(5), Duration.ofSeconds(20)),
+                attemptTimeout, callTimeout),
             null, null, null, null, null);
     }
 

@@ -8,6 +8,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -45,6 +46,16 @@ abstract class AbstractLlmClient implements LlmClient {
      */
     protected abstract Reply invoke(String purpose, String system, String user, Map<String, Object> schema);
 
+    /**
+     * Like {@link #invoke} for free text, handing the text to {@code onText} piece by piece as the
+     * model writes it. By default the model's whole reply is handed over at once.
+     */
+    protected Reply invokeStreaming(String purpose, String system, String user, Consumer<String> onText) {
+        Reply reply = invoke(purpose, system, user, null);
+        onText.accept(reply.text());
+        return reply;
+    }
+
     @Override
     public Decomposition understand(String question, List<ConversationTurn> history, List<RetrievedChunk> context) {
         String system = prompts.render(PromptTemplates.DECOMPOSITION_SYSTEM,
@@ -70,13 +81,28 @@ abstract class AbstractLlmClient implements LlmClient {
     @Override
     public String generateAnswer(String question, List<ConversationTurn> history, List<DecisionResult> decisions,
                                  List<RetrievedChunk> context) {
-        String user = prompts.render(PromptTemplates.ANSWER_USER, Map.of(
+        return finishAnswer(invoke("answer", prompts.render(PromptTemplates.ANSWER_SYSTEM, Map.of()),
+            answerPrompt(question, history, decisions, context), null));
+    }
+
+    @Override
+    public String streamAnswer(String question, List<ConversationTurn> history, List<DecisionResult> decisions,
+                               List<RetrievedChunk> context, Consumer<String> onText) {
+        return finishAnswer(invokeStreaming("answer", prompts.render(PromptTemplates.ANSWER_SYSTEM, Map.of()),
+            answerPrompt(question, history, decisions, context), onText));
+    }
+
+    private String answerPrompt(String question, List<ConversationTurn> history, List<DecisionResult> decisions,
+                                List<RetrievedChunk> context) {
+        return prompts.render(PromptTemplates.ANSWER_USER, Map.of(
             "conversation", formatConversation(history),
             "documents", formatDocuments(context),
             "decisions", formatDecisions(decisions),
             "question", question));
+    }
 
-        Reply reply = invoke("answer", prompts.render(PromptTemplates.ANSWER_SYSTEM, Map.of()), user, null);
+    /** The model's reply as the answer the pipeline expects: refusals, the not-found marker, truncation. */
+    private String finishAnswer(Reply reply) {
         if (reply.isRefusal()) {
             log.warn("Answer declined by the model (stop_reason=refusal)");
             return NOT_IN_KNOWLEDGE_BASE;

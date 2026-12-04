@@ -53,7 +53,7 @@ public class SecurityConfig {
             .authorizeHttpRequests(auth -> auth
                 .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                 .requestMatchers("/actuator/health", "/actuator/health/**").permitAll()
-                .requestMatchers("/api/auth/**", "/api/ask", "/api/public/**").permitAll()
+                .requestMatchers("/api/auth/**", "/api/ask", "/api/ask/stream", "/api/public/**").permitAll()
                 .requestMatchers(HttpMethod.GET, "/widget.js").permitAll()
                 .requestMatchers(DASHBOARD).authenticated()
                 .anyRequest().denyAll())
@@ -105,6 +105,7 @@ public class SecurityConfig {
         // First matching pattern wins, so the public routes are registered first.
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
         source.registerCorsConfiguration("/api/ask", publicApi);
+        source.registerCorsConfiguration("/api/ask/stream", publicApi);
         source.registerCorsConfiguration("/api/public/**", publicApi);
         source.registerCorsConfiguration("/api/**", dashboardApi);
         return source;

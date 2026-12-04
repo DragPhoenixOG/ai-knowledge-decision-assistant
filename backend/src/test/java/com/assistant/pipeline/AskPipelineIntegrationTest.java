@@ -6,6 +6,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.assistant.auth.AuthDtos.AuthResponse;
@@ -26,6 +27,7 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -46,6 +48,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.ResultActions;
 
 /**
@@ -420,6 +423,139 @@ class AskPipelineIntegrationTest {
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + org.accessToken()))
             .andExpect(status().isCreated())
             .andExpect(jsonPath("$.status").value("READY"));
+    }
+
+    // ---------------------------------------------------------------- streaming: POST /api/ask/stream
+
+    @Test
+    void aStreamedAnswerArrivesWhileItIsWrittenAndEndsWithTheSameResponseAsAsk() throws Exception {
+        fakeLlm.streamSlowly(Duration.ofMillis(60));
+
+        List<Event> events = askStream(acmeToken, "What share of lectures must students attend?");
+
+        Event done = events.get(events.size() - 1);
+        assertThat(done.name()).isEqualTo("done");
+        assertThat(done.data().path("outcome").asText()).isEqualTo("ANSWERED");
+        String finalAnswer = done.data().path("answer").asText();
+        assertThat(finalAnswer).contains("75 percent").endsWith(" [1]").doesNotContain(".pdf");
+        assertThat(done.data().path("references").get(0).path("url").asText()).endsWith("#page=2");
+
+        List<JsonNode> updates = events.stream().filter(e -> e.name().equals("answer")).map(Event::data).toList();
+        assertThat(updates).as("the answer arrived in several updates").hasSizeGreaterThan(3);
+        assertThat(updates).allSatisfy(update -> {
+            String text = update.path("text").asText();
+            assertThat(finalAnswer).as("each update is the answer so far").startsWith(text);
+            assertThat(text).doesNotContain(".pdf", "(Attendance");
+        });
+        assertThat(updates.get(0).path("references")).as("nothing cited yet").isEmpty();
+        assertThat(updates).anySatisfy(update -> {
+            assertThat(update.path("text").asText()).endsWith(" [1]");
+            assertThat(update.path("references").get(0).path("number").asInt()).isEqualTo(1);
+            assertThat(update.path("references").get(0).path("title").asText()).isEqualTo("Attendance Policy");
+        });
+
+        // Audited exactly like POST /api/ask.
+        assertThat(qaLogs.findTop20ByOrganizationIdOrderByCreatedAtDesc(acmeId)).singleElement().satisfies(row -> {
+            assertThat(row.getOutcome()).isEqualTo(QaOutcome.ANSWERED);
+            assertThat(row.getAnswer()).isEqualTo(finalAnswer);
+        });
+        assertUsage(1, 1, 0);
+    }
+
+    @Test
+    void aDecisionQuestionStreamsOnlyTheAnswerWrittenWithTheDecisions() throws Exception {
+        upload(acme, "Scholarship_Rules.pdf", List.of(
+            "Scholarship Rules. This document describes the scholarships funded by Acme University.",
+            "Merit Scholarship. Students in year 2 or above with a GPA of 7.5 or higher on the 10-point scale "
+                + "are eligible for the Merit Scholarship. The Merit Scholarship cannot be combined with any other "
+                + "university-funded scholarship, including the Sports Scholarship."));
+        fakeLlm.streamSlowly(Duration.ofMillis(20));
+
+        List<Event> events = askStream(acmeToken, "I'm a 3rd year student with a GPA of 8.2 and I already have a "
+            + "sports scholarship. Am I eligible for the merit scholarship, and what are my chances?");
+
+        JsonNode done = events.get(events.size() - 1).data();
+        assertThat(done.path("decisionsUsed")).hasSize(3);
+        String finalAnswer = done.path("answer").asText();
+        assertThat(finalAnswer).startsWith(FakeLlmClient.DECISIONS_ANSWER_PREFIX);
+        // The early answer, written without the decisions, never shows: every update is a prefix of this one.
+        assertThat(events).filteredOn(e -> e.name().equals("answer")).isNotEmpty()
+            .allSatisfy(e -> assertThat(finalAnswer).startsWith(e.data().path("text").asText()));
+    }
+
+    @Test
+    void whenTheDocumentsDontHaveTheAnswerNoTextIsStreamedOnlyTheNotFoundMessage() throws Exception {
+        List<Event> nothingRelevant = askStream(acmeToken, "How many days of annual leave does an employee receive?");
+        assertThat(nothingRelevant).extracting(Event::name).containsExactly("done");
+        assertThat(nothingRelevant.get(0).data().path("outcome").asText()).isEqualTo("NOT_IN_KNOWLEDGE_BASE");
+
+        fakeLlm.answerWith(LlmClient.NOT_IN_KNOWLEDGE_BASE);
+        List<Event> modelSaysNo = askStream(acmeToken, "What share of lectures must students attend?");
+        assertThat(modelSaysNo).as("the model's marker is never shown").extracting(Event::name).containsExactly("done");
+        assertThat(modelSaysNo.get(0).data().path("outcome").asText()).isEqualTo("NOT_IN_KNOWLEDGE_BASE");
+        assertThat(modelSaysNo.get(0).data().path("answer").asText()).contains("couldn't find the answer");
+    }
+
+    @Test
+    void problemsFoundBeforeTheAnswerStartsAreOrdinaryJsonErrors() throws Exception {
+        streamRequest("not-a-real-token", "When does the library open?")
+            .andExpect(status().isUnauthorized())
+            .andExpect(jsonPath("$.error").value("INVALID_ASSISTANT_TOKEN"));
+        streamRequest(acmeToken, "   ")
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.error").value("EMPTY_QUESTION"));
+        assertUsage(0, 0, 0);
+    }
+
+    @Test
+    void anLlmOutageWhileStreamingEndsWithAnErrorEventAndIsAudited() throws Exception {
+        fakeLlm.setFailing(true);
+
+        List<Event> events = askStream(acmeToken, "What share of lectures must students attend?");
+
+        assertThat(events).extracting(Event::name).containsExactly("error");
+        assertThat(events.get(0).data().path("error").asText()).isEqualTo("LLM_UNAVAILABLE");
+        assertThat(events.get(0).data().path("message").asText())
+            .isEqualTo("The assistant is temporarily unavailable. Please try again in a moment.");
+        assertThat(qaLogs.findTop20ByOrganizationIdOrderByCreatedAtDesc(acmeId)).singleElement()
+            .satisfies(row -> assertThat(row.getOutcome()).isEqualTo(QaOutcome.FAILED));
+    }
+
+    /** One server-sent event: its name and JSON data. */
+    private record Event(String name, JsonNode data) {
+    }
+
+    private ResultActions streamRequest(String token, String question) throws Exception {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("assistantToken", token);
+        body.put("question", question);
+        return mvc.perform(post("/api/ask/stream").contentType(MediaType.APPLICATION_JSON)
+            .accept(MediaType.TEXT_EVENT_STREAM, MediaType.APPLICATION_JSON)
+            .content(json.writeValueAsString(body)));
+    }
+
+    /** Asks through the stream and returns its events once it has ended. */
+    private List<Event> askStream(String token, String question) throws Exception {
+        MvcResult result = streamRequest(token, question).andExpect(request().asyncStarted()).andReturn();
+        result.getAsyncResult(20_000);
+        assertThat(result.getResponse().getStatus()).isEqualTo(200);
+        assertThat(result.getResponse().getContentType()).startsWith(MediaType.TEXT_EVENT_STREAM_VALUE);
+        List<Event> events = new ArrayList<>();
+        for (String block : result.getResponse().getContentAsString(StandardCharsets.UTF_8).split("\n\n")) {
+            String name = null;
+            StringBuilder data = new StringBuilder();
+            for (String line : block.split("\n")) {
+                if (line.startsWith("event:")) {
+                    name = line.substring("event:".length()).strip();
+                } else if (line.startsWith("data:")) {
+                    data.append(line.substring("data:".length()));
+                }
+            }
+            if (name != null) {
+                events.add(new Event(name, json.readTree(data.toString())));
+            }
+        }
+        return events;
     }
 
     private ResultActions ask(String token, String question) throws Exception {
