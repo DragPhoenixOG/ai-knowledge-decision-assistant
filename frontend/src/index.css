@@ -23,6 +23,33 @@ dialog::backdrop {
   background: rgb(15 23 42 / 0.45);
 }
 
+/* The answer being prepared: typing dots and placeholder lines of text. */
+.typing-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: #818cf8; /* indigo-400 */
+  animation: typing 1.2s ease-in-out infinite both;
+}
+
+.skeleton-line {
+  height: 10px;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, #e2e8f0 25%, #f8fafc 50%, #e2e8f0 75%); /* slate-200 / slate-50 */
+  background-size: 200% 100%;
+  animation: shimmer 1.6s ease-in-out infinite;
+}
+
+@keyframes typing {
+  0%, 80%, 100% { opacity: 0.25; }
+  40% { opacity: 1; }
+}
+
+@keyframes shimmer {
+  from { background-position: 100% 0; }
+  to { background-position: 0 0; }
+}
+
 /* Respect reduced motion for spinners and transitions. */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {

@@ -93,6 +93,14 @@
     '.typing span { width: 6px; height: 6px; border-radius: 50%; background: #9ca3af; animation: blink 1.2s infinite both; }',
     '.typing span:nth-child(2) { animation-delay: .2s; } .typing span:nth-child(3) { animation-delay: .4s; }',
     '@keyframes blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }',
+    '.msg.preparing { width: 75%; color: #6b7280; }',
+    '.preparing .status { display: flex; align-items: center; gap: 8px; }',
+    '.skeleton { display: flex; flex-direction: column; gap: 7px; margin-top: 10px; }',
+    '.skeleton span { display: block; height: 9px; border-radius: 9px; background-size: 200% 100%;',
+    '  background-image: linear-gradient(90deg, #e5e7eb 25%, #f3f4f6 50%, #e5e7eb 75%); animation: shimmer 1.6s ease-in-out infinite; }',
+    '.skeleton span:nth-child(2) { width: 90%; } .skeleton span:nth-child(3) { width: 60%; }',
+    '@keyframes shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }',
+    '@media (prefers-reduced-motion: reduce) { .typing span, .skeleton span, .caret { animation: none; } }',
     '.caret { display: inline-block; width: 6px; height: 13px; margin-left: 2px; vertical-align: -2px;',
     '  border-radius: 2px; background: var(--accent); animation: blink 1s infinite; }',
     'form { display: flex; gap: 8px; padding: 10px; border-top: 1px solid #e5e7eb; background: #fff; }',
@@ -218,7 +226,7 @@
 
   function ask(question) {
     addMessage('user', question);
-    var pending = addTyping(); // the dots, then the answer as it is being written
+    var pending = addPreparing(); // until the first words arrive, then the answer as it is being written
     busy = true;
     setComposerEnabled(false);
     askStream({ assistantToken: token, question: question, history: history.slice(-MAX_HISTORY_TURNS) },
@@ -401,11 +409,20 @@
     addMessage('bot error', text);
   }
 
-  function addTyping() {
+  // Shown until the answer's first words arrive. The steps advance on a timer: they tell the
+  // visitor what kind of wait this is, they don't report the pipeline's real progress.
+  var PREPARING_STEPS = [[0, 'Reading the documents…'], [1200, 'Checking the details…'], [2600, 'Writing the answer…']];
+
+  function addPreparing() {
     var li = document.createElement('li');
-    li.className = 'msg bot pending';
-    li.setAttribute('aria-label', 'Assistant is typing');
-    li.innerHTML = '<span class="typing"><span></span><span></span><span></span></span>';
+    li.className = 'msg bot pending preparing';
+    li.innerHTML = '<div class="status"><span class="typing" aria-hidden="true"><span></span><span></span><span></span></span>' +
+      '<span class="step"></span></div><div class="skeleton" aria-hidden="true"><span></span><span></span><span></span></div>';
+    var step = li.querySelector('.step');
+    PREPARING_STEPS.forEach(function (s) {
+      setTimeout(function () { if (li.isConnected) step.textContent = s[1]; }, s[0]);
+    });
+    step.textContent = PREPARING_STEPS[0][1];
     messages.appendChild(li);
     scrollToEnd();
     return li;

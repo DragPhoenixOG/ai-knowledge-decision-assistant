@@ -189,11 +189,7 @@ function Chat({ token, organizationName }: { token: string; organizationName: st
             return <Answer key={message.id} response={message.response} />
           })}
 
-          {pending && !messages.some((m) => m.role === 'writing') && (
-            <div className="flex items-center gap-2 text-sm text-slate-500" role="status">
-              <Spinner className="size-4" /> Searching {organizationName}'s documents…
-            </div>
-          )}
+          {pending && !messages.some((m) => m.role === 'writing') && <Preparing />}
           <div ref={listEnd} />
         </div>
       </div>
@@ -222,6 +218,39 @@ function Chat({ token, organizationName }: { token: string; organizationName: st
         </div>
       </form>
     </Shell>
+  )
+}
+
+// Shown until the answer's first words arrive. The steps advance on a timer: they tell the
+// visitor what kind of wait this is, they don't report the pipeline's real progress.
+const PREPARING_STEPS = [
+  { afterMs: 0, label: 'Reading the documents…' },
+  { afterMs: 1200, label: 'Checking the details…' },
+  { afterMs: 2600, label: 'Writing the answer…' },
+]
+
+function Preparing() {
+  const [step, setStep] = useState(0)
+  useEffect(() => {
+    const timers = PREPARING_STEPS.map((s, i) => setTimeout(() => setStep(i), s.afterMs))
+    return () => timers.forEach(clearTimeout)
+  }, [])
+  return (
+    <AssistantBubble>
+      <p className="flex items-center gap-2 text-slate-500">
+        <span className="flex gap-1" aria-hidden="true">
+          {[0, 0.2, 0.4].map((delay) => (
+            <span key={delay} className="typing-dot" style={{ animationDelay: `${delay}s` }} />
+          ))}
+        </span>
+        {PREPARING_STEPS[step].label}
+      </p>
+      <div className="mt-3 space-y-2" aria-hidden="true">
+        <div className="skeleton-line" />
+        <div className="skeleton-line w-11/12" />
+        <div className="skeleton-line w-2/3" />
+      </div>
+    </AssistantBubble>
   )
 }
 
