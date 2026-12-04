@@ -274,6 +274,46 @@ acceptance check passes. Notes under each phase record how acceptance was verifi
     isolation is enforced, related tests. README has a new "Security and tenant isolation"
     section naming all six tests
   - Full backend suite: 79 tests, all passing
-- [ ] Phase 12 — Test data
+- [x] **Phase 12 — Test data**
+  - `test-data/org-a/` (Acme University) has 3 PDFs (10 pages, 21 KB):
+    - Scholarship_Rules (5 pages: Merit, Sports, Community Leadership, the strength score table, how to apply);
+    - Attendance_Policy (3 pages);
+    - Academic_Calendar (2 pages).
+  - `test-data/org-b/` (Globex Corporation) has 3 PDFs (8 pages, 16 KB): Leave_Policy (3), Remote_Work_Policy (2) and Expense_Policy (3).
+  - Each folder has a README describing every page and the deliberate overlaps (the same "leave of absence" words in both organizations, with different facts).
+  - The PDFs are generated from Markdown in `test-data/source/` by `test-data/generate_pdfs.py` (ReportLab):
+    - explicit page breaks, so page references stay stable (the script fails if a page overflows);
+    - running headers and "Page N of M" footers, like real documents;
+    - byte-for-byte reproducible output.
+  - `test-data/test-questions.md` and `.json` hold 19 questions:
+    - Acme: A1–A12; Globex: B1–B7.
+    - Every category is covered: direct (4), policy (3), procedural (3), multi-condition (4), several decisions (A7: BOOLEAN + CHOICE + SCORE = 80), comparison (1), not in the knowledge base (3, two of them another organization's topic).
+    - Each question lists the expected outcome, pages, decision values and what a good answer says.
+  - `scripts/demo-data.mjs` (Node 20+, no dependencies):
+    - `setup` registers or logs in both organizations and uploads their PDFs. It is idempotent: READY files are skipped, FAILED ones replaced. It prints the logins and assistant URLs.
+    - `ask [IDs]` asks the questions and flags `DIFFERS` / `ISOLATION` against the expectations. With the offline fakes it doesn't check wording.
+  - `TestDataIntegrationTest` (4 tests) uploads the real PDFs into two fresh organizations and checks:
+    - every page of every PDF is chunked under its own page number, with one unique phrase per page (18) found on exactly that page;
+    - all 19 questions cite only the asking organization's documents with valid pages, and only that organization's excerpts reach the LLM; A4 and B3 (same words) cite Attendance_Policy p3 and Leave_Policy p3 respectively;
+    - A3, A5–A9 and B2 produce exactly the expected decisions;
+    - A12 and B7 are not found, and the LLM is never called for them.
+  - The offline fake LLM now:
+    - requests `policy_category` for policy questions (as the catalog tells the real model);
+    - quotes the sentence that best matches the question.
+
+    Two `AskPipelineIntegrationTest` assertions that assumed the old behaviour were updated. The direct-info test now asks a direct-info question, and the "model said not found" test checks that the audit log keeps the decision that ran.
+  - Mutation checks (code restored afterwards):
+    - shifting PDF page numbers by one fails the page test;
+    - expecting strength 81 fails the decision test.
+  - Run against `spring-boot:test-run` over HTTP:
+    - `setup` loads both organizations, and a second run skips all 6 files.
+    - `ask` gives 16/19 as expected. The three that differ come from the bag-of-words fake, not the data, and are explained in `test-questions.md`:
+      - A11: the fake never says "not found";
+      - B4: "work" pulls in the Remote Work Policy;
+      - B6: scores 0.195 against the 0.20 threshold.
+  - Full backend suite: 83 tests, all passing.
+  - To verify on your side:
+    1. Run `node scripts/demo-data.mjs setup` and then `ask` against your Neon + Bedrock backend.
+    2. If A11, B4 or B6 still differ, calibrate `RETRIEVAL_MIN_SCORE` with the dashboard's retrieval preview.
 - [ ] Phase 13 — README.md
 - [ ] Phase 14 — Demo video script

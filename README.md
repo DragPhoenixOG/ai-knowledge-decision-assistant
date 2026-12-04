@@ -344,9 +344,9 @@ snippet into.
 
 `./mvnw spring-boot:test-run` starts the real app but swaps both Bedrock clients for offline
 fakes that live in the test sources and are never packaged: a hashed bag-of-words embedder and a
-canned "LLM" that pulls facts out of the question with regular expressions and quotes the best
-excerpt. Useful for UI work without AWS credentials; the answers are placeholders, not model
-output.
+canned "LLM" that pulls facts out of the question with regular expressions and quotes the
+sentence of the best excerpt that best matches the question. Useful for UI work without AWS
+credentials; the answers are placeholders, not model output.
 
 ### Running the tests
 
@@ -363,6 +363,27 @@ InvokeModel request and response handling against a mocked Bedrock client; and
 `BedrockFaultsIntegrationTest` runs the real AWS SDK client, with the production retry and timeout
 settings, against a local HTTP stub of the Bedrock API that injects throttling, 5xx, access-denied
 and slow responses.
+
+### Test data
+
+[`test-data/`](test-data/README.md) has two fictional organizations with their own PDFs:
+
+- **Acme University**: scholarship rules, an attendance policy and an academic calendar (10 pages).
+- **Globex Corporation**: leave, remote-work and expense policies (8 pages).
+
+It also has nineteen questions covering every category in the brief, each with its expected outcome, the pages to cite and the decisions that should run ([`test-data/test-questions.md`](test-data/test-questions.md)).
+
+To load both organizations into a running backend, then ask every question and compare the results with the expectations:
+
+```bash
+node scripts/demo-data.mjs setup
+```
+
+```bash
+node scripts/demo-data.mjs ask
+```
+
+`TestDataIntegrationTest` does the same in the automated suite, with the offline fakes.
 
 ## Decisions and known limitations (running log)
 

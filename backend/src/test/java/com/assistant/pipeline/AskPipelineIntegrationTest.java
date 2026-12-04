@@ -103,7 +103,7 @@ class AskPipelineIntegrationTest {
 
     @Test
     void directInfoQuestionGetsAGroundedAnswerCitingTheUploadedPageAndNoDecisions() throws Exception {
-        ask(acmeToken, "What is the attendance policy?")
+        ask(acmeToken, "What share of lectures must students attend?")
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.outcome").value("ANSWERED"))
             .andExpect(jsonPath("$.answer").value(Matchers.containsString("75 percent")))
@@ -115,12 +115,12 @@ class AskPipelineIntegrationTest {
 
         assertThat(fakeLlm.understandCalls()).isEqualTo(1);
         assertThat(fakeLlm.answerCalls()).isEqualTo(1);
-        assertThat(fakeLlm.lastDecomposition().questionType()).isEqualTo(QuestionType.POLICY);
+        assertThat(fakeLlm.lastDecomposition().questionType()).isEqualTo(QuestionType.DIRECT_INFO);
         assertThat(fakeLlm.lastDecomposition().decisions()).isEmpty();
 
         // Logged: the LLM ran, the decision step ran with nothing to do ("[]", not null).
         QaLog row = onlyQaLogRow();
-        assertThat(json.readTree(row.getDecompositionJson()).path("questionType").asText()).isEqualTo("policy");
+        assertThat(json.readTree(row.getDecompositionJson()).path("questionType").asText()).isEqualTo("direct_info");
         assertThat(json.readTree(row.getDecisionsJson()).isEmpty()).isTrue();
         assertThat(row.getAnswer()).contains("75 percent");
         assertThat(json.readTree(row.getReferencesJson()).get(0).path("page").asInt()).isEqualTo(2);
@@ -225,8 +225,10 @@ class AskPipelineIntegrationTest {
         assertThat(rows).extracting(QaLog::getAnswer).containsOnlyOnce((String) null);
         assertThat(rows).extracting(QaLog::getOutcome)
             .containsExactlyInAnyOrder(QaOutcome.FAILED, QaOutcome.NOT_IN_KNOWLEDGE_BASE);
+        // The visitor isn't shown decisions without a grounded answer, but the log keeps what ran.
         assertThat(rows).filteredOn(r -> r.getAnswer() != null).singleElement()
-            .satisfies(r -> assertThat(r.getDecisionsJson()).isEqualTo("[]"));
+            .satisfies(r -> assertThat(json.readTree(r.getDecisionsJson()).path(0).path("name").asText())
+                .isEqualTo("policy_category"));
     }
 
     @Test
