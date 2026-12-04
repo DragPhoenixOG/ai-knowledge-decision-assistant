@@ -1,303 +1,156 @@
 # AI Knowledge & Decision Assistant
 
-A multi-tenant SaaS: an organization signs up, uploads PDFs as its knowledge base, and gets an
-embeddable chat assistant that answers visitor questions from **that organization's documents
-only**.
+A multi-tenant SaaS. An organization signs up, uploads PDFs as its knowledge base, and gets an
+embeddable chat assistant that answers visitors' questions from **that organization's documents
+only**, citing the page each fact comes from.
 
 Every answer combines two kinds of AI, kept deliberately separate:
 
-1. **LLM (Claude on Amazon Bedrock)** — question understanding/decomposition and final grounded
-   answer generation.
-2. **System 1 decision models (Easy Rules)** — fast, deterministic Boolean / Choice / Score rules
-   evaluated in plain Java, never via an LLM call.
+1. **An LLM** (Claude on Amazon Bedrock) understands and decomposes the question, then writes the
+   final grounded answer.
+2. **System 1 decision models** (Easy Rules) make fast, deterministic Boolean, Choice and Score
+   decisions in plain Java, never through an LLM call.
 
-> Status: work in progress — see [`PROGRESS.md`](PROGRESS.md). Full setup, architecture, and
-> security documentation will be written in Phase 13.
+Application code, not a prompt, runs the rules on the facts the LLM extracted, and then hands
+their results back to the LLM to explain.
 
-## Setup (so far)
+| Document | What it covers |
+|---|---|
+| [`docs/architecture.md`](docs/architecture.md) | Component, sequence and data-model diagrams |
+| [`docs/isolation-tests.md`](docs/isolation-tests.md) | Multi-tenant isolation tests and their results |
+| [`docs/error-handling.md`](docs/error-handling.md) | Every error code, how to trigger it, which test covers it |
+| [`docs/demo-script.md`](docs/demo-script.md) | Timed outline for the demo video |
+| [`test-data/`](test-data/README.md) | Two demo organizations, their PDFs, 19 test questions |
+| [`PROGRESS.md`](PROGRESS.md) | What each build phase delivered and how it was verified |
 
-Prerequisites: **Java 21**, **Node.js 20.19+** and a **Neon** project. Maven is optional; the
-backend ships the Maven wrapper (`./mvnw`). The database is remote, so there is no local
-database to install and no Docker.
+---
 
-1. Copy the environment template and fill in your values (see comments in the file):
+## Contents
 
-   ```bash
-   cp .env.example .env
-   ```
+1. [Setup](#setup)
+2. [Architecture](#architecture)
+3. [Knowledge base](#knowledge-base)
+4. [AI architecture: LLM vs System 1](#ai-architecture-llm-vs-system-1)
+5. [Security](#security)
+6. [API](#api)
+7. [Known limitations and production improvements](#known-limitations-and-production-improvements)
 
-   The backend reads `.env` from the repo root automatically; real environment variables
-   override it.
+---
 
-2. Run the backend. Flyway creates the schema on first start (including
-   `CREATE EXTENSION IF NOT EXISTS vector`):
+## Setup
 
-   ```bash
-   cd backend
-   ./mvnw spring-boot:run
-   ```
+### Prerequisites
 
-3. Check it is up:
+| You need | Notes |
+|---|---|
+| **Java 21** | The backend ships the Maven wrapper (`./mvnw`), so Maven itself is optional |
+| **Node.js 20.19+** | For the React frontend (Vite 7) and the demo-data script |
+| **A Neon account** and a project's connection string | Hosted serverless PostgreSQL. The app enables `pgvector` itself on first start |
+| **An AWS account with Amazon Bedrock access** | In one region, enable model access for **Titan Text Embeddings v2** and a **Claude** model. The IAM identity needs `bedrock:InvokeModel` on both |
 
-   ```bash
-   curl http://localhost:8080/actuator/health
-   ```
+**The database is remote. There is no local database to install, and no Docker.** The backend
+connects to Neon over TLS, and the AI runs on Bedrock. Your machine runs only the Spring Boot
+backend and the Vite dev server.
 
-   Expected: `{"status":"UP"}`.
-
-4. Run the frontend (dashboard and public assistant page) in a second terminal:
-
-   ```bash
-   cd frontend
-   npm install
-   npm run dev
-   ```
-
-   Open http://localhost:5173 and register an organization. `APP_BASE_URL` in `.env` must be
-   the frontend's address (default `http://localhost:5173`): the backend only accepts dashboard
-   calls from that origin (CORS) and builds the public assistant link from it. If the backend
-   isn't on `http://localhost:8080`, set `VITE_API_BASE_URL`.
-
-### Neon cold starts
-
-Neon's free tier suspends the database after about 5 minutes without queries. The first
-request after that waits a few seconds while Neon resumes. The connection pool is tuned so this
-is a slow request, not a failed one (`backend/src/main/resources/application.yml`):
-
-| Setting | Value | Why |
-|---|---|---|
-| `maximum-pool-size` | 5 | Small pool; Neon's free tier has a low connection limit |
-| `minimum-idle` | 0 | Let the pool drain when idle so Neon can suspend |
-| `connection-timeout` | 30 s | Long enough to wait out a cold start |
-| `idle-timeout` | 4 min | Close idle connections before Neon's ~5 min suspend |
-| `max-lifetime` | 4 min 40 s | No connection outlives a suspend/resume cycle |
-| `connection-test-query` | `SELECT 1` | A stale connection is detected and replaced before use |
-
-### API (so far)
-
-| Method | Path | Auth | Purpose |
-|---|---|---|---|
-| `POST` | `/api/auth/register` | public | Create an organization (+ its assistant); returns a JWT |
-| `POST` | `/api/auth/login` | public | Log in; returns a JWT (24 h) |
-| `GET` | `/api/dashboard/me` | JWT | Current organization's account details |
-| `GET` | `/api/dashboard/documents` | JWT | List documents (status, pages, size, chunk count) + limits |
-| `POST` | `/api/dashboard/documents` | JWT | Upload a PDF (multipart field `file`), processed synchronously |
-| `DELETE` | `/api/dashboard/documents/{id}` | JWT | Delete a document, its chunks and its stored file |
-| `GET` | `/api/dashboard/assistant` | JWT | Assistant token, public URL, `<script>` and `<iframe>` embed code |
-| `POST` | `/api/dashboard/assistant/regenerate` | JWT | Rotate the token; the old one stops working immediately |
-| `POST` | `/api/dashboard/retrieval/preview` | JWT | `{"question"}` → the chunks retrieval would use, with every score (no LLM call) |
-| `GET` | `/api/dashboard/usage` | JWT | Question counts (asked / answered / couldn't answer), a 14-day daily series (UTC), the latest 20 questions |
-| `POST` | `/api/ask` | assistant token | Visitor question: `{"assistantToken","question"}` → answer, outcome, references, decisions |
-| `GET` | `/api/public/assistants/{token}` | assistant token | Organization display name for the widget / public page |
-| `GET` | `/widget.js` | public | The embeddable chat widget |
-| `GET` | `/actuator/health` | public | Health check |
-
-Errors always use one JSON shape: `{"error": "CODE", "message": "human-readable"}`.
+### 1. Configure
 
 ```bash
-curl -X POST localhost:8080/api/auth/register -H 'Content-Type: application/json' \
-  -d '{"organizationName":"Acme University","email":"admin@acme.test","password":"a-long-password"}'
+cp .env.example .env
 ```
+
+Fill in `.env`, using the comments in [`.env.example`](.env.example). The backend reads it from
+the repository root automatically (real environment variables take precedence), and Vite reads
+only its `VITE_*` entries. **`.env` holds live credentials and is gitignored. Never commit it.**
+
+| Variable | Required | What it is |
+|---|---|---|
+| `DATABASE_URL` | yes | Neon JDBC URL: `jdbc:postgresql://ep-….<region>.aws.neon.tech/<db>?sslmode=require`. Use the **direct** host, not `-pooler` (Flyway's migration lock needs a session) |
+| `DATABASE_USER`, `DATABASE_PASSWORD` | yes | Neon role and password. `neondb_owner` can create the `vector` extension; a restricted role needs it enabled once in Neon's SQL Editor |
+| `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | yes* | Read by the AWS SDK. *Or any source in the SDK's default chain: profile, SSO, instance role. `AWS_SESSION_TOKEN` for temporary keys |
+| `BEDROCK_EMBEDDING_MODEL_ID` | yes | `amazon.titan-embed-text-v2:0` (1024 dimensions, matching the `vector(1024)` column) |
+| `BEDROCK_LLM_MODEL_ID` | yes | A Claude **inference profile** your account can call, e.g. `global.anthropic.claude-haiku-5-5`. List yours with `aws bedrock list-inference-profiles`. Not hard-coded |
+| `JWT_SECRET` | yes | At least 32 random bytes (`openssl rand -base64 48`). The app refuses to start with a shorter one |
+| `APP_BASE_URL` | yes | The frontend's URL (default `http://localhost:5173`). Used for CORS and to build each assistant's public link |
+| `API_BASE_URL`, `VITE_API_BASE_URL` | no | The backend's public URL for embed snippets and the frontend (default `http://localhost:8080`) |
+| `RETRIEVAL_TOP_K`, `RETRIEVAL_MIN_SCORE` | no | Chunks per question (5) and the "no answer" threshold (0.20); see [Retrieval](#retrieval) |
+| `BEDROCK_LLM_EFFORT`, `BEDROCK_LLM_STRUCTURED_OUTPUT` | no | Optional reasoning effort; structured outputs for LLM call #1 (on by default) |
+| `BEDROCK_ATTEMPT_TIMEOUT`, `BEDROCK_CALL_TIMEOUT` | no | Per attempt (60 s) and per call including the retry (130 s) |
+| `STORAGE_ROOT` | no | Where uploaded PDFs are stored (default `backend/storage`) |
+| `TEST_DATABASE_*` | no | A separate database for `./mvnw test`, e.g. a Neon branch |
+
+### 2. Run the backend
 
 ```bash
-curl -X POST localhost:8080/api/dashboard/documents -H "Authorization: Bearer $JWT" \
-  -F "file=@Scholarship_Rules.pdf"
+cd backend
+./mvnw spring-boot:run
 ```
 
-### Knowledge base (so far)
-
-Upload flow: validate → create the document as `PROCESSING` → store the file → extract text per
-page (PDFBox) → chunk → embed each chunk (Titan Text Embeddings v2, 1024 dimensions) → save
-chunks and mark `READY`. Any failure after the document is created marks it `FAILED` with a
-reason the dashboard shows. A sweeper also fails anything left in `PROCESSING` for 15 minutes
-(e.g. after a server restart).
-
-| Check | Error code | HTTP |
-|---|---|---|
-| Org already has 10 documents | `DOCUMENT_LIMIT_EXCEEDED` | 409 |
-| File empty / missing | `EMPTY_FILE` / `FILE_REQUIRED` | 400 |
-| File over 10 MB | `FILE_TOO_LARGE` | 413 |
-| Not a PDF (no `%PDF-` header) | `INVALID_FILE_TYPE` | 415 |
-| Corrupt or password-protected PDF | `INVALID_PDF` | 400 |
-| More than 20 pages | `PAGE_LIMIT_EXCEEDED` | 400 |
-
-Chunking: whole sentences packed to ~400 estimated tokens (minimum 300, maximum 500), ending at
-a paragraph break when possible, with ~15% sentence overlap between consecutive chunks. Chunks
-never span two pages, so each one cites one exact page.
-
-The AWS identity needs `bedrock:InvokeModel` on the Titan embedding model, with model access
-enabled for it in the Bedrock console.
-
-### Retrieval
-
-Each question is answered from the asking organization's chunks only, found by **hybrid search**:
-
-| Signal | How | Range |
-|---|---|---|
-| Vector similarity | Question embedded with Titan v2; `1 - (embedding <=> question)` (pgvector cosine distance) | −1…1, in practice 0…1 |
-| Keyword relevance | Postgres full-text search: the question through `plainto_tsquery('english')` (stemming, stop words), its terms OR-ed so partial matches count, ranked by `ts_rank_cd(…, 32)` | 0…1 |
-| **Hybrid score** | **0.7 × vector + 0.3 × keyword** | |
-
-The top 5 chunks by hybrid score go to the LLM. If the best one scores below **0.20**, the
-question is treated as not covered by the knowledge base, and the LLM isn't asked to answer
-(the LLM can still decline when the chunks don't actually contain the answer).
-
-The organization filter is inside the SQL (`chunks.organization_id` **and**
-`documents.organization_id` = the org resolved from the assistant token or JWT), so another
-org's rows are never read. Only `READY` documents are searched.
-
-`RETRIEVAL_TOP_K` and `RETRIEVAL_MIN_SCORE` override the defaults. **Calibrate the threshold
-with your real documents**: `POST /api/dashboard/retrieval/preview` shows every score for a
-question. Titan's similarity range differs from the offline fake embedder's, so 0.20 is a
-starting point, not a measured value. Typically, questions your documents answer should land
-well above the threshold and unrelated ones well below.
+On first start, Flyway creates the schema, including `CREATE EXTENSION IF NOT EXISTS vector`.
+Check that it is up:
 
 ```bash
-curl -X POST localhost:8080/api/dashboard/retrieval/preview -H "Authorization: Bearer $JWT" \
-  -H 'Content-Type: application/json' -d '{"question":"What GPA do I need for the merit scholarship?"}'
+curl http://localhost:8080/actuator/health
 ```
 
-### LLM calls (Claude on Bedrock)
+Expected: `{"status":"UP"}`.
 
-Two calls per answered question, both through the `LlmClient` interface
-(`BedrockLlmClient`: AWS SDK v2 `InvokeModel` with an Anthropic Messages body,
-`anthropic_version: bedrock-2023-05-31`). The prompts are plain-text files in
-[`backend/src/main/resources/prompts/`](backend/src/main/resources/prompts):
+### 3. Run the frontend
 
-| Call | Prompt files | Output |
-|---|---|---|
-| #1 Understanding | `decomposition-system.txt`, `decomposition-user.txt` | JSON: `question_type`, `intent`, the visitor's stated `facts`, and which named `decisions` apply. Constrained by a JSON schema (structured outputs) and parsed defensively; anything unusable falls back to "direct-info question, no decisions" |
-| #2 Answer | `answer-system.txt`, `answer-user.txt` | Plain-text answer using only the retrieved excerpts and decision results, citing `DocumentName.pdf — Page N`, or exactly `NOT_IN_KNOWLEDGE_BASE` |
-
-The answer's references are the retrieved pages it actually cites (an invented citation never
-becomes a reference). If retrieval finds nothing relevant, neither call is made.
-
-Set `BEDROCK_LLM_MODEL_ID` to an inference-profile ID your account can use, e.g.
-`global.anthropic.claude-haiku-5-5` (see `.env.example`). Transient Bedrock errors are retried
-once with backoff; after that the visitor gets `503 LLM_UNAVAILABLE` with a generic message, and
-the details go to the server log.
-
-### System 1 decisions (Easy Rules)
-
-Structured decisions are **not** LLM calls. The LLM's decomposition only *names* the decisions
-a question needs and extracts the facts the visitor stated; plain Java rules on
-[Easy Rules](https://github.com/j-easy/easy-rules) compute them, in parallel, in under a
-millisecond.
-
-| Decision | Type | Rule class | Logic |
-|---|---|---|---|
-| `merit_eligibility` | BOOLEAN | `MeritScholarshipEligibilityRule` | eligible only if `year >= 2 && gpa >= 7.5 && !hasConflictingScholarship` (Sports Scholarship or another university-funded one) |
-| `policy_category` | CHOICE | `PolicyCategoryRule` | one of `DISCIPLINARY` > `FINANCIAL` > `ACADEMIC` > `GENERAL`, the first whose keyword list matches a topic |
-| `scholarship_strength` | SCORE | `ScholarshipStrengthScoreRule` | 0–100 = 50% GPA (gpa/10) + 20% year (min(year,4)/4) + 30% extracurricular (min(n,3)/3); 75+ strong, 50+ moderate |
-
-Each decision is a few prioritised Easy Rules `Rule`s (for example
-`merit_eligibility.missing_facts` → `.eligible` → `.not_eligible`); the engine fires the first
-whose condition holds. Every result records its status (`DECIDED`, `INSUFFICIENT_FACTS` when a
-required fact wasn't stated, or `ERROR`), value, reason, the facts it read and the rule that
-fired. `DecisionFacts` turns the LLM's untyped JSON facts into typed Easy Rules `Facts`,
-dropping values of the wrong type or range rather than guessing; a GPA on another scale is
-rejected with a note, not converted.
-
-`DecisionOrchestrator` runs the requested decisions as separate `CompletableFuture`s on its own
-thread pool (they're independent: each reads only facts, never another decision's output), each
-with its own `Facts`. A rule that throws or hangs (2 s timeout) becomes an `ERROR` result for
-that decision alone. The scholarship example (year 3, GPA 8.2, holds a sports scholarship) gives
-`merit_eligibility = false`, `policy_category = FINANCIAL`, `scholarship_strength = 66` in about
-0.6 ms once warm.
-
-### The `/api/ask` pipeline
-
-`AskPipelineService.process(token, question)` runs these steps for every visitor question:
-
-1. **Token → organization**, looked up in `assistants` on every call (unknown or rotated → 401).
-2. **Validate** the question (empty → 400 `EMPTY_QUESTION`, over 1,000 characters → 400).
-3. **Retrieve** the organization's top chunks (hybrid search). Nothing relevant → the "not in
-   the knowledge base" answer, without calling the LLM.
-4. **LLM call #1** (understand): question type, the visitor's facts, the decisions needed.
-5. **System 1**: the rule engine runs the named decisions in parallel. Most direct-information
-   questions name none and skip this step.
-6. **LLM call #2** (answer): grounded in the chunks and the decision results.
-7. **References**: the retrieved pages the answer cites.
-8. **Audit**: one `qa_log` row and the `usage_events` (below).
-9. **Respond**: `{answer, outcome, references, decisionsUsed}`.
-
-```json
-{
-  "answer": "No — the Merit Scholarship can't be combined with … (Scholarship_Rules.pdf — Page 1)",
-  "outcome": "ANSWERED",
-  "references": [{ "document": "Scholarship_Rules.pdf", "page": 1 }],
-  "decisionsUsed": [
-    { "name": "merit_eligibility", "type": "BOOLEAN", "status": "DECIDED", "value": false,
-      "rule": "merit_eligibility.not_eligible", "reason": "Not eligible: already holds the Sports Scholarship, …",
-      "factsUsed": { "year": 3, "gpa": 8.2, "hasSportsScholarship": true }, "missingFacts": [] },
-    { "name": "policy_category", "value": "FINANCIAL", "rule": "policy_category.financial", "…": "…" },
-    { "name": "scholarship_strength", "value": 66, "rule": "scholarship_strength.score", "…": "…" }
-  ]
-}
-```
-
-**Audit trail.** Each `qa_log` row keeps the two halves of the pipeline in separate columns:
-`decomposition_json` is what LLM call #1 produced (`questionType`, `intent`, `facts`, the
-`decisions` it asked for) and `decisions_json` is what the rule engine produced (one result per
-decision, with the rule that fired). A `NULL` column means that stage never ran; `[]` means it
-ran with nothing to do. `usage_events` gets `QUESTION_ASKED` for every valid question, then
-`ANSWERED` or `UNABLE_TO_ANSWER`, so asked = answered + unable. To see the last question:
-
-```sql
-SELECT question, jsonb_pretty(decomposition_json), jsonb_pretty(decisions_json), answer, references_json
-FROM qa_log ORDER BY created_at DESC LIMIT 1;
-```
-
-The pipeline isn't one database transaction: the audit rows are written in their own short
-transactions, so no pooled connection sits idle for the seconds Bedrock takes to answer. If a
-stage fails, the row and an `UNABLE_TO_ANSWER` event are still written (with `answer` NULL), and
-the visitor gets the clean JSON error for that failure. Each row's `outcome` column says how the
-question ended: `ANSWERED`, `NOT_IN_KNOWLEDGE_BASE` or `FAILED`.
-
-### Frontend
-
-React 19 + TypeScript, built with Vite, styled with Tailwind CSS, routed with React Router
-(`frontend/`). No component library: the few shared pieces (buttons, alerts, a confirm dialog
-on the native `<dialog>` element, a copy button) are in `src/components/ui.tsx`.
-
-| Route | Login | What it does |
-|---|---|---|
-| `/login`, `/register` | no | Organization sign-up and log-in, with field-level validation messages |
-| `/dashboard/knowledge-base` | yes | Drag-and-drop or file-picker upload (several PDFs at once, uploaded one by one with a progress bar, then a "processing" state while the backend extracts and indexes them); list with status, pages, size and upload time; failure reasons; delete with confirmation; "3/10 documents" limit indicator. Files that break a limit are rejected before uploading |
-| `/dashboard/assistant` | yes | Public link with copy and open buttons; `<script>` widget and `<iframe>` snippets with copy buttons; regenerate with a confirmation dialog; a warning while no document is ready |
-| `/dashboard/usage` | yes | Totals, answer rate, a 14-day stacked bar chart (with a table view) and the latest 20 questions with their outcome, sources and answer |
-| `/assistant/{token}` | no | The public chat page (also what the `<iframe>` snippet shows): answers with source chips such as "Scholarship_Rules.pdf — Page 2", a muted "not in the documents" style that isn't an error, a retryable error state, and a collapsible "How this was decided" list of the rule-engine results |
-
-The session (JWT) is kept in `localStorage` and cleared at expiry or on any 401 from the
-dashboard API, which sends the user back to log in.
+In a second terminal:
 
 ```bash
 cd frontend
-npm run build      # type-check and production build into frontend/dist
-npm run preview    # serve the build on http://localhost:5173
+npm install
+npm run dev
 ```
 
-### Assistant and embed widget (so far)
+Open http://localhost:5173 and register an organization. To use the demo organizations instead,
+load the test data from the repository root:
 
-Each organization has one assistant with a public token (`ast_…`). The dashboard API returns:
+```bash
+node scripts/demo-data.mjs setup
+```
 
-- a public URL, `{APP_BASE_URL}/assistant/{token}` (the standalone chat page in the frontend);
-- a `<script>` snippet that loads `{API_BASE_URL}/widget.js`, a floating chat button for any
-  website;
-- an `<iframe>` snippet for the standalone page.
+This creates **Acme University** and **Globex Corporation**, uploads their PDFs, and prints their
+logins and assistant URLs. `node scripts/demo-data.mjs ask` then asks the 19 test questions and
+compares each response with its expected result; see [`test-data/`](test-data/README.md).
 
-Regenerating replaces the token in place; the next request with the old token gets the same 401
-as a token that never existed. See [`embed-widget/README.md`](embed-widget/README.md) for the
-widget, and `embed-widget/demo-external-page.html` for a fictional customer site to paste the
-snippet into.
+To build the frontend for production:
+
+```bash
+cd frontend
+npm run build
+```
+
+### Neon cold starts
+
+Neon's free tier suspends the database after about 5 minutes without queries, and **the first
+request after that takes a few extra seconds** while it resumes. The connection pool
+(`backend/src/main/resources/application.yml`) is tuned so this is a slow request, not a failed
+one:
+
+| HikariCP setting | Value | Why |
+|---|---|---|
+| `maximum-pool-size` | 5 | Neon's free tier has a low connection limit |
+| `minimum-idle` | 0 | Let the pool drain when idle so Neon can suspend |
+| `connection-timeout` | 30 s | Long enough to wait out a cold start |
+| `idle-timeout` | 4 min | Close idle connections before Neon's ~5-minute suspend |
+| `max-lifetime` | 4 min 40 s | No connection outlives a suspend/resume cycle |
+| `connection-test-query` | `SELECT 1` | A stale connection is detected and replaced before use |
+
+If Neon still doesn't answer within 30 seconds, the request gets `503 SERVICE_UNAVAILABLE`,
+which is retryable, rather than a generic 500.
 
 ### Running without AWS (development only)
 
-`./mvnw spring-boot:test-run` starts the real app but swaps both Bedrock clients for offline
-fakes that live in the test sources and are never packaged: a hashed bag-of-words embedder and a
-canned "LLM" that pulls facts out of the question with regular expressions and quotes the best
-excerpt. Useful for UI work without AWS credentials; the answers are placeholders, not model
-output.
+`./mvnw spring-boot:test-run` starts the real app with both Bedrock clients swapped for offline
+fakes. The fakes live in the test sources and are never packaged:
+
+- a hashed bag-of-words "embedder";
+- a canned "LLM" that pulls facts out of the question with regular expressions and quotes the best-matching sentence.
+
+It is useful for UI work without credentials. The decision values are real, because the rules
+run as usual, but the answers are placeholders.
 
 ### Running the tests
 
@@ -306,146 +159,581 @@ cd backend
 ./mvnw test
 ```
 
-The integration tests need a real Postgres with pgvector (there is no in-memory substitute for
-the `vector` type). They use `DATABASE_*` from `.env`, or `TEST_DATABASE_*` if set; a separate
-Neon branch is a good choice. Tests roll back or clean up the rows they create. They never call
-Bedrock: they use the offline fakes described above, and `BedrockLlmClientTest` checks the exact
-InvokeModel request and response handling against a mocked Bedrock client.
+There are 84 tests. The integration tests need Postgres with pgvector (there's no in-memory
+substitute for the `vector` type). They use `TEST_DATABASE_*` if set, otherwise `DATABASE_*`, and
+they clean up the rows they create.
 
-## Decisions and known limitations (running log)
+No test calls Bedrock:
 
-Choices made where the spec left room; consolidated in Phase 13.
+- most use the offline fakes;
+- `BedrockLlmClientTest` checks the exact InvokeModel requests;
+- `BedrockFaultsIntegrationTest` runs the real AWS SDK client against a local HTTP stub of Bedrock that injects throttling, 5xx, access-denied and slow responses.
 
-- **Random UUID primary keys** everywhere, so ids that appear in URLs can't be guessed or
-  enumerated.
-- **Composite foreign keys pin denormalized `organization_id` columns** to their parent row's
-  organization (`chunks` → `documents`, `qa_log` → `assistants`). A chunk can't be stored under a
-  different org than its document, even by a bug in application code.
-- **One assistant per organization** (`assistants.organization_id` is unique). Regenerating the
-  token rotates it in place and sets `regenerated_at`.
-- **Deleting a document removes it for good**, along with its chunks (`ON DELETE CASCADE`);
-  there is no soft-delete flag.
-- **`documents.error_message`** stores why processing failed, so the dashboard can show it.
-- **No approximate vector index.** An org holds at most 10 documents × 20 pages (a few hundred
-  chunks), so retrieval scores every one of that org's chunks exactly: fast, and nothing is
-  missed. At larger scale: an HNSW index plus pgvector ≥ 0.8 iterative index scans, so the
-  per-org filter doesn't starve the index of results.
-- **JWTs use Spring Security's built-in support** (`oauth2-resource-server`, HS256 with
-  `JWT_SECRET`) rather than a hand-written filter. Claims: `sub` = organization id, `email`,
-  `iss`, 24 h expiry. The app refuses to start if `JWT_SECRET` is shorter than 32 bytes.
-- **Dashboard endpoints get the organization id only from the JWT**, as an `OrgPrincipal`
-  (`@AuthenticationPrincipal`). An org id in the body, path or query string is never used.
-- **Bearer tokens are only read on `/api/dashboard/**`.** Public routes (`/api/auth/**`,
-  `/api/ask`, `/api/public/**`) ignore the `Authorization` header; any route not listed is
-  denied.
-- **Registering also logs in**: `/register` returns the same JWT response as `/login`.
-- **Login gives the same 401 for an unknown email and a wrong password**, and both paths run one
-  bcrypt check, so responses don't reveal which emails are registered.
-- **Assistant tokens** are 256 random bits from `SecureRandom`, base64url-encoded with an `ast_`
-  prefix (47 characters) so a leaked token is easy to recognise.
-- **CORS**: `/api/ask` and `/api/public/**` accept any origin (the widget runs on customer
-  sites; no cookies are used). Other `/api` routes only accept the `APP_BASE_URL` origin.
-- **Chunks never span pages.** Each chunk has one exact page number, so citations are precise;
-  the cost is that a section running across a page break is split (overlap doesn't cross pages).
-- **Token counts are estimated as characters / 4** while chunking; once embedded, Titan's own
-  `inputTextTokenCount` is stored in `chunks.token_count`.
-- **Embeddings are normalised** (`normalize: true`), which suits cosine distance.
-- **Processing is synchronous** within the upload request (MVP). Embedding calls run 4 at a
-  time; DB transactions are kept short and never wait on Bedrock. Production would use a queue
-  and a worker.
-- **Uploaded files are stored on local disk** at `{STORAGE_ROOT}/{orgId}/{documentId}.pdf`
-  (default `backend/storage`), built from server-generated ids only. Production would use S3;
-  `DocumentStorage` is the seam.
-- **An upload that is accepted but then fails processing returns `201` with `status: FAILED`**
-  and an `errorMessage`, because the document exists and is listed; validation failures return
-  4xx and create nothing.
-- **The document limit is enforced under a row lock** on the organization, so concurrent uploads
-  can't push an org past 10 documents.
-- **AWS credentials**: `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` (+ optional
-  `AWS_SESSION_TOKEN`) are used when set, including from `.env`; otherwise the SDK's default
-  chain (profile, SSO, instance role) applies.
-- **`widget.js` is served by the backend** at `/widget.js` (copied from `embed-widget/` at build
-  time) and sends questions to the origin it was loaded from, so the embed snippet only needs the
-  token. `API_BASE_URL` (default `http://localhost:8080`) is the backend URL used in the snippet.
-- **The widget renders in a Shadow DOM and inserts answers as text**, never HTML, so neither the
-  host page nor model output can break or inject into it.
-- **Invalid, missing and rotated assistant tokens all get the same 401** (`INVALID_ASSISTANT_TOKEN`)
-  so probing reveals nothing. Tokens are looked up on every request, with no caching, which is
-  what makes rotation immediate.
-- **`/api/ask` responses carry an `outcome`** (`ANSWERED` or `NOT_IN_KNOWLEDGE_BASE`) so the
-  widget can style "not found" as a neutral answer rather than an error.
-- **Questions are limited to 1,000 characters** (`QUESTION_TOO_LONG`).
-- **Hybrid retrieval weights: 0.7 vector / 0.3 keyword.** Vectors carry meaning (paraphrases,
-  synonyms); keywords rescue exact terms embeddings blur, such as policy names, codes and
-  numbers. The keyword query ORs the question's terms: AND-ing them (plain `plainto_tsquery`)
-  would score 0 for any chunk missing a single word.
-- **The relevance threshold (0.20) is a configurable starting point**, not calibrated against
-  Titan in this build. The preview endpoint exists to calibrate it per deployment.
-- **Embedding failures return 503 `AI_SERVICE_UNAVAILABLE`** with a generic message; the cause
-  is logged, never returned.
-- **LLM access is `InvokeModel` with a Messages body**, as the spec requires (AWS SDK v2
-  `bedrockruntime`), rather than the Anthropic SDK's Bedrock client. No `temperature` is sent
-  (current models reject sampling parameters); optional `effort` via `BEDROCK_LLM_EFFORT`.
-- **Decomposition uses structured outputs** (`output_config.format` with a JSON schema built
-  from the question-type enum and the decision catalog), and is still parsed defensively, since
-  a refusal or a truncated reply can break the schema. `BEDROCK_LLM_STRUCTURED_OUTPUT=false`
-  turns the schema off for models without the feature.
-- **The decision catalog is one list in code** (`DecisionCatalog`), rendered into the
-  decomposition prompt and used to filter the LLM's requests. The LLM can only *name* a
-  decision; it never computes one.
-- **Only facts the visitor states count.** The decomposition prompt forbids filling facts from
-  the documents, so a decision is never made on facts the visitor didn't give.
-- **"Not in the knowledge base" has two layers:** retrieval below the threshold (no LLM call at
-  all), and the answer model replying `NOT_IN_KNOWLEDGE_BASE` when the excerpts don't actually
-  answer. A model refusal is treated the same way.
-- **Prompts treat documents and questions as data.** Excerpts are wrapped in labelled
-  `<document>` tags and the system prompts tell the model not to follow instructions inside
-  them, a basic prompt-injection defence for uploaded content.
-- **Answers are plain text** (no Markdown), since the widget renders text, never HTML.
-- **Bedrock calls retry once** (AWS SDK standard strategy, 2 attempts, exponential backoff with
-  jitter on throttling, timeouts and 5xx), 60 s per attempt.
-- **Each System 1 decision is a prioritised rule set** with "fire the first applicable rule"
-  semantics, which makes the decision table explicit (missing facts → specific outcomes →
-  catch-all) and lets each result say which rule fired.
-- **Missing facts are reported, not assumed**, except one documented default: a scholarship the
-  visitor doesn't mention counts as not held, and the reason says "assumed none". The strength
-  score counts a Sports Scholarship as one extracurricular activity.
-- **Easy Rules swallows rule exceptions** (logs and moves on to the next rule). A rule listener
-  records them and an error is final for that evaluation, so a crashing condition can't fall
-  through to the catch-all rule and produce a confident wrong answer.
-- **The decision rules encode the sample university's policy** (thresholds mirror
-  `Scholarship_Rules.pdf` in the test data) and apply to every organization. A production
-  version would store rule parameters per organization.
-- **Rejected requests aren't counted as questions.** A bad token (401) or an empty question
-  (400) writes no `usage_events`; every valid question writes `QUESTION_ASKED` plus exactly one
-  of `ANSWERED` / `UNABLE_TO_ANSWER`.
-- **`UNABLE_TO_ANSWER` includes failures**, not just "not in the knowledge base": the visitor
-  wasn't answered either way. `qa_log` tells them apart (`answer` is NULL for a failure).
-- **Audit writes are best-effort.** If writing `qa_log` or `usage_events` fails, the error is
-  logged and the visitor still gets the answer that was already produced.
-- **A "not in the knowledge base" response returns no decisions**, even if the rule engine ran
-  before the model declined: a decision with no grounded answer around it would read as an
-  unexplained verdict. They're still in that question's `qa_log` row.
-- **The dashboard keeps its JWT in `localStorage`.** Simple, and it survives reloads; the cost is
-  that a successful XSS could read it. React escapes all rendered text and the app renders no
-  HTML from the API, which keeps that risk low; an httpOnly cookie plus CSRF protection would be
-  the production choice.
-- **Uploads run one at a time** from the browser, because each upload request returns only
-  after the backend has extracted and embedded the PDF. Parallel uploads would just compete for
-  the same Bedrock rate limit.
-- **Usage days are UTC calendar days**, so the chart is the same for every viewer.
-- **One `.env` for backend and frontend.** Vite reads the repo-root `.env`, and only `VITE_*`
-  variables are exposed to browser code, so database and AWS secrets never reach the bundle.
-- **The usage page lists visitors' questions** (the organization's own data, from `qa_log`)
-  because "what did people ask that we couldn't answer?" tells an organization which document to
-  upload next.
-- **Use Neon's direct endpoint, not the `-pooler` one**, in `DATABASE_URL`: Flyway's migration
-  lock doesn't work reliably through PgBouncer in transaction mode.
-- **Enabling pgvector needs an owner-level role.** Neon's default `neondb_owner` role can run
-  `CREATE EXTENSION vector`. A restricted role can't; in that case enable it once in Neon's SQL
-  Editor and the migration's `IF NOT EXISTS` skips it.
+Highlights:
+
+| Test | What it proves |
+|---|---|
+| `MeritScholarshipEligibilityRuleTest`, `PolicyCategoryRuleTest`, `ScholarshipStrengthScoreRuleTest` | Each rule's positive, negative and edge cases, against `Facts` directly (no LLM, no HTTP) |
+| `DecisionOrchestratorTest` | The three decisions run on separate threads, are independent, and finish in milliseconds; a failing rule only affects its own decision |
+| `AskPipelineIntegrationTest` | The 9-step pipeline end to end, with the LLM's and the rules' output stored separately in `qa_log` |
+| `MultiTenantIsolationIntegrationTest` | Six isolation attacks, each failing as it should ([details](docs/isolation-tests.md)) |
+| `TestDataIntegrationTest` | The real test PDFs: page numbers survive extraction, all 19 questions stay inside their organization, and decision values match |
+| `ErrorHandlingChecklistIntegrationTest`, `BedrockFaultsIntegrationTest` | Every failure mode returns a clean `{"error","message"}` |
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph Browsers
+        DASH["Dashboard<br/>React + Vite"]
+        PAGE["Public assistant page<br/>/assistant/{token}"]
+        WIDGET["widget.js<br/>on a customer's site"]
+    end
+    subgraph Backend["Spring Boot backend"]
+        SEC["Spring Security<br/>JWT on /api/dashboard/**"]
+        DASHC["auth/ + dashboard/<br/>accounts, documents,<br/>assistant, usage"]
+        TENANT["tenant/<br/>assistant tokens"]
+        KB["knowledgebase/<br/>PDFBox, chunker,<br/>embeddings, hybrid search"]
+        PIPE["pipeline/<br/>AskPipelineService"]
+        LLM["llm/<br/>BedrockLlmClient"]
+        DEC["decision/<br/>System 1: Easy Rules"]
+    end
+    DB[("Neon<br/>PostgreSQL + pgvector")]
+    DISK[("Local disk<br/>PDF files")]
+    subgraph Bedrock["Amazon Bedrock"]
+        TITAN["Titan Embeddings v2"]
+        CLAUDE["Claude"]
+    end
+    DASH -- JWT --> SEC --> DASHC
+    PAGE -- "assistant token" --> PIPE
+    WIDGET -- "assistant token" --> PIPE
+    DASHC --> KB
+    PIPE --> TENANT
+    PIPE --> KB
+    PIPE --> LLM
+    PIPE --> DEC
+    KB --> TITAN
+    KB --> DISK
+    LLM --> CLAUDE
+    DASHC --> DB
+    TENANT --> DB
+    KB --> DB
+    PIPE --> DB
+```
+
+[`docs/architecture.md`](docs/architecture.md) has the full component diagram, sequence diagrams
+for asking and uploading, and the data model.
+
+### Components
+
+**Frontend** (`frontend/`): React 19, TypeScript, Vite, Tailwind, React Router.
+
+| Route | Login | What it does |
+|---|---|---|
+| `/register`, `/login` | no | Organization sign-up and log-in |
+| `/dashboard/knowledge-base` | yes | Upload PDFs by drag-and-drop or file picker (several at once, with progress and a processing state). The list shows status, pages, size, upload time and failure reasons. Delete with confirmation. A "3/10 documents" indicator shows the limit |
+| `/dashboard/assistant` | yes | The public link (copy and open), the `<script>` and `<iframe>` embed snippets, and token regeneration |
+| `/dashboard/usage` | yes | Totals and answer rate, a 14-day chart, and the latest 20 questions with outcome, sources and answer |
+| `/assistant/{token}` | no | The public chat page. Answers show source chips ("Scholarship_Rules.pdf — Page 2"), a neutral "not in the documents" style, and a collapsible "How this was decided" list of rule results |
+
+**Embed widget** (`embed-widget/widget.js`, served by the backend at `/widget.js`):
+
+- It is one dependency-free script. A customer pastes `<script src=".../widget.js" data-assistant-token="ast_…" async></script>` into any page and gets a floating chat button.
+- It renders inside a Shadow DOM and inserts answers as text, never HTML.
+- [`embed-widget/demo-external-page.html`](embed-widget/demo-external-page.html) is a fictional customer site to try it on.
+
+**Backend** (`backend/`): one Spring Boot 3.5 application, organized by responsibility.
+
+| Package | Responsibility |
+|---|---|
+| `config/` | Security rules, CORS, Bedrock clients (retry and timeouts), typed settings |
+| `auth/` | Registration, login (bcrypt), JWT issue and verification |
+| `tenant/` | Organizations and their assistant: token generation, rotation, resolution |
+| `dashboard/` | The organization's API: documents, assistant, usage, retrieval preview, account |
+| `knowledgebase/` | PDF validation and extraction, chunking, embeddings, hybrid retrieval, file storage |
+| `llm/` | `LlmClient` and `BedrockLlmClient`: the only code that calls Claude. Prompt templates |
+| `decision/` | **System 1**: decision catalog, typed facts, Easy Rules rules, parallel orchestrator |
+| `pipeline/` | `/api/ask`: runs the stages, combines their output, builds references, writes the audit trail |
+| `common/` | One JSON error shape for every failure |
+
+**Data:**
+
+- **Neon** holds `organizations`, `assistants`, `documents`, `chunks` (text, page number, `vector(1024)` embedding, `tsvector`), `usage_events` and `qa_log`.
+- **Uploaded files** are stored on local disk at `storage/{orgId}/{docId}.pdf`.
+
+### Request flow: a visitor asks a question
+
+```
+ Visitor question + assistant token            POST /api/ask
+        │
+ 1  Organization identification     token → organization (DB lookup on every call; else 401)
+ 2  Validation                      empty → 400, over 1,000 characters → 400
+        │
+ 3  Knowledge retrieval             embed the question (Titan) → hybrid search over THIS
+        │                           organization's chunks → top 5 + best score
+        ├─ best score < 0.20 ──────▶ "I couldn't find the answer…"   (no LLM call)
+        │
+ 4  LLM call #1: understand         Claude → {question_type, intent, facts, decisions[]}
+        │                           (names decisions; never computes them)
+ 5  System 1: decide                Easy Rules, one thread per requested decision
+        │      ┌──────────────┬──────────────┬───────────────────┐
+        │      │ BOOLEAN      │ CHOICE       │ SCORE             │   parallel, ~1 ms,
+        │      │ merit_       │ policy_      │ scholarship_      │   no network
+        │      │ eligibility  │ category     │ strength          │
+        │      └──────────────┴──────────────┴───────────────────┘
+ 6  Combination                     excerpts ("Doc.pdf — Page N") + decision results (JSON)
+        │                           in separate blocks of the answer prompt
+ 7  LLM call #2: answer             Claude → cited plain-text answer, or NOT_IN_KNOWLEDGE_BASE
+ 8  References                      the retrieved pages the answer actually cites
+ 9  Audit + respond                 qa_log (decomposition_json | decisions_json | answer) +
+        │                           usage_events
+        ▼
+ {answer, outcome, references[{document, page}], decisionsUsed[...]}
+```
+
+`AskPipelineService` is the only class that touches every stage. It holds no AI logic; it passes
+each stage's output to the next. The other flows:
+
+- **Upload:** validate → store → extract per page → chunk → embed → READY, all within the request. See [Knowledge base](#knowledge-base).
+- **Dashboard:** JWT → organization → organization-scoped queries.
+
+All three are drawn in [`docs/architecture.md`](docs/architecture.md).
+
+---
+
+## Knowledge base
+
+### Upload and processing
+
+The upload runs `validate → record as PROCESSING → store the file → extract text per page
+(PDFBox) → chunk → embed (Titan, 4 at a time) → save chunks → READY`, synchronously within the
+upload request. Any failure after the row exists marks the document `FAILED` with a reason the
+dashboard shows. A sweeper also fails anything left `PROCESSING` for 15 minutes, for example
+after a restart.
+
+| Check | Error code | HTTP |
+|---|---|---|
+| Organization already has 10 documents (checked under a row lock) | `DOCUMENT_LIMIT_EXCEEDED` | 409 |
+| No file, or an empty file | `FILE_REQUIRED` / `EMPTY_FILE` | 400 |
+| File over 10 MB | `FILE_TOO_LARGE` | 413 |
+| Not a PDF (no `%PDF-` header) | `INVALID_FILE_TYPE` | 415 |
+| Corrupt or password-protected PDF | `INVALID_PDF` | 400 |
+| More than 20 pages | `PAGE_LIMIT_EXCEEDED` | 400 |
+| No extractable text (scanned images; there is no OCR) | document `FAILED` with that reason | 201 |
+
+### Chunking
+
+Text is chunked **one page at a time**, so a chunk never spans two pages.
+
+- **Packing:** whole sentences are packed to a target of **~400 tokens** (minimum 300, maximum 500), preferring to end at a paragraph break.
+- **Overlap:** consecutive chunks on the same page overlap by **~15%** (whole sentences), so a fact near a boundary is retrievable from either side.
+- **Token counts:** while chunking, tokens are estimated as characters ÷ 4. After embedding, Titan's own token count is stored.
+- **Short pages:** a short page, like most of the test PDFs, becomes a single chunk.
+
+### Embeddings
+
+The model is **Amazon Titan Text Embeddings v2** (`amazon.titan-embed-text-v2:0`):
+
+- vectors have 1024 dimensions and are normalized;
+- they are stored in a pgvector `vector(1024)` column;
+- chunks and questions are embedded the same way.
+
+### Retrieval
+
+Retrieval is a **hybrid search** over the asking organization's `READY` chunks only, done in one
+SQL statement:
+
+| Signal | How | Weight |
+|---|---|---|
+| Vector similarity | `1 - (embedding <=> question_embedding)`, pgvector cosine | **0.7** |
+| Keyword relevance | Postgres full text: the question through `plainto_tsquery('english')` (stemming, stop words), terms OR-ed so partial matches count, ranked with `ts_rank_cd(…, 32)` into [0, 1) | **0.3** |
+
+The top **5** chunks by hybrid score are passed to the LLM.
+
+Why both signals:
+
+- **Vectors** catch paraphrases ("Do I qualify…" finds "eligible only if…").
+- **Keywords** rescue exact terms that embeddings blur: names, codes, numbers.
+
+There is no approximate index. An organization has at most 10 documents × 20 pages, a few
+hundred chunks, so every chunk is scored exactly.
+
+### The "no answer" threshold
+
+There are two layers:
+
+1. **Retrieval.** If the best hybrid score is below **0.20** (`RETRIEVAL_MIN_SCORE`), the
+   question counts as not covered. The visitor gets *"I couldn't find the answer to that in
+   {Organization}'s documents…"* with `outcome: NOT_IN_KNOWLEDGE_BASE`, and **neither LLM call
+   is made**.
+2. **The answer model.** If the excerpts are related but don't contain the answer, the model
+   replies exactly `NOT_IN_KNOWLEDGE_BASE` and the visitor gets the same message.
+
+"Not found" is a normal 200 response, styled neutrally, never an error.
+
+0.20 is a starting point, not a value calibrated against Titan. To calibrate it for your
+documents, `POST /api/dashboard/retrieval/preview` (with a dashboard JWT) shows every chunk's vector,
+keyword and hybrid scores for a question, without calling the LLM. Questions your documents
+answer should land well above the threshold, and unrelated ones well below.
+
+### How page references are preserved
+
+1. PDFBox extracts **each page separately**, using PDF page numbers (1 = first page).
+2. The chunker works within a page, so every chunk has exactly one `page_number`.
+3. Retrieved chunks reach the LLM labelled with their citation, e.g.
+   `<document source="Scholarship_Rules.pdf — Page 2">`. The prompt requires citing in exactly
+   that form.
+4. `Citations` matches the answer's citations against the chunks that were actually retrieved.
+   Only those become `references`, so a page the model invents is never shown as a source.
+
+`TestDataIntegrationTest` checks this with the real test PDFs. One distinctive phrase per page
+(18 pages) must be found in a chunk on exactly that page.
+
+---
+
+## AI architecture: LLM vs System 1
+
+### Which calls are which
+
+| Step | Kind | Where | Input → output |
+|---|---|---|---|
+| Embed question | Embedding model (Titan) | `BedrockEmbeddingClient` | question → vector |
+| **LLM call #1: understand** | **LLM** (Claude) | `BedrockLlmClient.understand` | question + excerpts + decision catalog → `{question_type, intent, facts, decisions[]}` |
+| **Structured decisions** | **System 1** (Easy Rules, plain Java) | `DecisionOrchestrator` + rules | typed facts → `DecisionResult` (value, reason, rule fired) |
+| **LLM call #2: answer** | **LLM** (Claude) | `BedrockLlmClient.generateAnswer` | excerpts + decision results + question → cited answer |
+
+So an answered question makes two LLM calls. A question with nothing relevant makes none. No
+decision is ever computed by a model.
+
+### LLM call #1: understanding and decomposition
+
+The prompts are text files in
+[`backend/src/main/resources/prompts/`](backend/src/main/resources/prompts). Claude returns one
+JSON object, constrained by a JSON schema (Bedrock structured outputs) and parsed defensively:
+
+- **`question_type`:** `direct_info`, `policy`, `procedural`, `multi_condition_decision`, `comparison` or `unanswerable`.
+- **`intent`:** one sentence.
+- **`facts`:** what the visitor **stated** about themselves: `year`, `gpa`, `gpa_scale`, `has_sports_scholarship`, `has_other_scholarship`, `extracurricular_activities`, `topics`. The prompt forbids filling facts in from the documents or guessing.
+- **`decisions`:** the *names* of the decisions the question needs, chosen from the catalog in `DecisionCatalog`. Names outside the catalog are dropped.
+
+If the reply is unusable (refusal, truncation, invalid JSON), the app falls back to "direct
+information, no decisions". The answer still gets written, just without decisions.
+
+### System 1: the decision models
+
+| Decision | Type | Rule class | Logic |
+|---|---|---|---|
+| `merit_eligibility` | **BOOLEAN** | `MeritScholarshipEligibilityRule` | eligible only if `year >= 2 && gpa >= 7.5 && !hasConflictingScholarship` (the Sports Scholarship or another university-funded one) |
+| `policy_category` | **CHOICE** | `PolicyCategoryRule` | `DISCIPLINARY` > `FINANCIAL` > `ACADEMIC` > `GENERAL`: the first category whose keyword list contains one of the question's topics |
+| `scholarship_strength` | **SCORE** | `ScholarshipStrengthScoreRule` | 0–100 = **50%** GPA (gpa/10) + **20%** year (min(year, 4)/4) + **30%** activities (min(n, 3)/3), as explicit constants. 75+ strong, 50–74 moderate |
+
+Each decision is a small set of prioritized Easy Rules `Rule`s, and the engine fires the first
+whose condition holds. For example, `merit_eligibility` has three:
+
+1. `missing_facts`
+2. `eligible`
+3. `not_eligible`
+
+This makes the decision table explicit. Every result carries:
+
+- `status`: `DECIDED`, `INSUFFICIENT_FACTS` or `ERROR`;
+- `value`;
+- a human-readable `reason`;
+- `factsUsed`;
+- `missingFacts`;
+- the `rule` that fired.
+
+`DecisionFacts` turns the LLM's untyped JSON into typed Easy Rules `Facts`. Values of the wrong
+type or out of range are dropped, not guessed. A GPA on another scale ("3.6 out of 4") is
+rejected with a note, never converted.
+
+### Why each decision is a rule, not a prompt
+
+- **Eligibility (BOOLEAN) has to be exactly right every time.** "GPA 8.2, year 3, but holds the
+  Sports Scholarship" passes two conditions and fails the third. A model asked "is this student
+  eligible?" can be persuaded by the two passing conditions, can vary between runs, and can't
+  show which condition failed. The rule is three comparisons, gives the same answer for the same
+  facts, and names the rule that decided (`merit_eligibility.not_eligible`).
+- **Category (CHOICE) has to come from a fixed set**, in a fixed precedence (a disciplinary topic
+  outranks a financial one). That is a lookup table, not a judgement. Encoded as rules, the
+  options can't drift, a new keyword is a one-line change, and the choice is auditable.
+- **Strength (SCORE) has to be explainable and reproducible.** The same profile must always score
+  80, and the visitor (or an appeals officer) must be able to see why: "GPA 9/10 gives 45 of 50
+  points…". A model asked for "a score out of 100" gives a plausible number with no fixed
+  formula. The rule applies the published weights.
+- **For all three:** the rules run in about a millisecond, without network, cost or rate limits.
+  They are unit-tested against `Facts` directly, and they can't be prompt-injected by a document
+  or a question. The model does the part it is good at, reading free text into facts and
+  explaining a result in words. The rules do the part that must be correct.
+
+### Parallelism
+
+`DecisionOrchestrator` runs the requested decisions **concurrently**:
+
+- each as its own `CompletableFuture` on a dedicated thread pool;
+- each with its own `Facts` instance;
+- each with a 2-second timeout.
+
+They are independent by design: each reads only facts, never another decision's output. A rule
+that throws or times out becomes an `ERROR` result for that decision alone; the others and the
+answer still come back. The canonical example (year 3, GPA 8.2, holds a Sports Scholarship) runs
+all three decisions in about 0.6 ms once warm. The two Bedrock calls are sequential, because
+call #2 needs the decisions that depend on call #1.
+
+### Recombination
+
+Application code, not a model, builds the answer prompt from three separate inputs:
+
+```
+<documents>          the retrieved excerpts, each labelled "DocumentName.pdf — Page N"
+<decision_results>   the DecisionResult list as JSON (or "none needed")
+<question type="…">  the visitor's question and the type call #1 assigned
+```
+
+The system prompt sets the contract:
+
+- A `DECIDED` value **is the outcome**. Claude must state it and explain it with the rules from
+  the documents, never re-evaluate or contradict it.
+- `INSUFFICIENT_FACTS` means telling the visitor which details are missing.
+- Every statement cites its page.
+
+The response returns the decisions alongside the answer (`decisionsUsed`), so a client can show
+how the outcome was reached. The public page does this under "How this was decided".
+
+To see the exact prompts, start the backend with `LOGGING_LEVEL_COM_ASSISTANT_LLM=DEBUG` (or put
+`logging.level.com.assistant.llm=DEBUG` in `.env`). Each call then logs its rendered user message
+and the model's text reply. Any thinking block a model returns is discarded before logging, so no
+reasoning is ever logged or shown, only the structured output and the answer. It is off by
+default because it logs visitors' questions.
+
+### Example: three decisions in one question
+
+Question A7 from the test data:
+
+> "I'm in my 3rd year with a GPA of 9.0, I have no other scholarship and I take part in 2
+> extracurricular activities. Am I eligible for the merit scholarship, and how strong is my
+> application?"
+
+`qa_log.decomposition_json` holds the LLM's half (abridged):
+
+```json
+{
+  "questionType": "multi_condition_decision",
+  "intent": "Whether the student qualifies for the Merit Scholarship and how strong the application is.",
+  "facts": { "year": 3, "gpa": 9.0, "has_other_scholarship": false,
+             "extracurricular_activities": 2, "topics": ["scholarship", "gpa"] },
+  "decisions": ["merit_eligibility", "policy_category", "scholarship_strength"]
+}
+```
+
+`qa_log.decisions_json` holds the rules' half (abridged):
+
+```json
+[
+  { "name": "merit_eligibility", "type": "BOOLEAN", "status": "DECIDED", "value": true,
+    "rule": "merit_eligibility.eligible",
+    "reason": "Eligible: year 3 meets the minimum of year 2, GPA 9 meets the minimum of 7.5, …" },
+  { "name": "policy_category", "type": "CHOICE", "status": "DECIDED", "value": "FINANCIAL",
+    "rule": "policy_category.financial", "reason": "Topic 'scholarship' falls under FINANCIAL policies." },
+  { "name": "scholarship_strength", "type": "SCORE", "status": "DECIDED", "value": 80,
+    "rule": "scholarship_strength.score",
+    "reason": "80/100 (strong): GPA 9/10 gives 45 of 50 points; year 3 gives 15 of 20; 2 extracurricular activities gives 20 of 30." }
+]
+```
+
+The response is `{"answer": "Yes, you're eligible… (Scholarship_Rules.pdf — Page 2) …",
+"outcome": "ANSWERED", "references": [{"document": "Scholarship_Rules.pdf", "page": 2}, …],
+"decisionsUsed": [ …the three results… ]}`.
+
+To see the last question's two halves side by side, for example in Neon's SQL Editor:
+
+```sql
+SELECT question, jsonb_pretty(decomposition_json), jsonb_pretty(decisions_json), answer, references_json, outcome
+FROM qa_log ORDER BY created_at DESC LIMIT 1;
+```
+
+A `NULL` column means that stage never ran, and `[]` means it ran with nothing to do. The
+server log adds a line per stage:
+
+- `LLM decomposition call: model=… stop_reason=… input_tokens=… output_tokens=… in N ms`;
+- `System 1: 3 decision(s) in 0.6 ms: merit_eligibility=true, policy_category=FINANCIAL, scholarship_strength=80`;
+- `LLM answer call: …`;
+- `Ask for organization …: ANSWERED in N ms (3 decision(s), 1 reference(s))`.
+
+---
+
+## Security
+
+### Tenant isolation
+
+The organization **always comes from a credential, never from the request**:
+
+- on the dashboard, from the subject of a signed JWT;
+- on `/api/ask`, from the assistant token, looked up in the database.
+
+An organization ID in a body, path or query string is never used.
+
+Enforcement has several layers:
+
+- Every repository query and the retrieval SQL filter by that `organization_id`. A document
+  that belongs to another organization is a **404**, identical to one that doesn't exist, so
+  its existence isn't revealed.
+- Composite foreign keys (`fk_chunks_document_same_org`, `fk_qa_log_assistant_same_org`) make
+  it impossible, even for buggy code, to store a chunk or log row under a different organization
+  from its parent.
+- The LLM only ever sees what organization-scoped retrieval returned, so **isolation doesn't
+  depend on the model following instructions**.
+- IDs are random UUIDs, and files are stored under server-generated paths
+  (`{orgId}/{docId}.pdf`), never user-supplied names.
+
+`MultiTenantIsolationIntegrationTest` proves it with two organizations from different domains.
+Full method and results are in [**`docs/isolation-tests.md`**](docs/isolation-tests.md):
+
+| Test | Result |
+|---|---|
+| `orgAsAssistantCannotAnswerFromOrgBsDocuments` | Asked a question only org B's PDF answers, org A's assistant says "not found". None of org B's text reaches the response, org A's log or the LLM (also with org B's sentence pasted verbatim, and in reverse) |
+| `whenOrgAsAssistantDoesAnswerOnlyOrgAsExcerptsReachTheLlm` | A half-A, half-B question is answered from org A's documents only |
+| `orgAsAssistantTokenIsRejectedByEveryDashboardEndpoint` | Org A's assistant token gets 401 from every `/api/dashboard/**` endpoint (enumerated at runtime), with no side effects |
+| `orgAsJwtCannotFetchOrDeleteOrgBsDocumentsAndLearnsNothingAboutThem` | Org A's JWT gets 404 for org B's documents, identical to a nonexistent ID; org B's data is untouched |
+| `everyOtherDashboardReadIsScopedToTheCallersOrganization` | Account, assistant, usage and retrieval preview show only org A's data |
+| `editingOrUnsigningTheJwtCannotSwitchToAnotherOrganization` | A JWT edited to name org B, or with its signature stripped, gets 401 |
+
+All six pass. They fail if the organization filter is removed from the retrieval SQL or from
+the document lookup; that was verified by mutation. `TestDataIntegrationTest` adds the same
+check for all 19 test questions.
+
+### Assistant tokens
+
+- **Generation:** 256 random bits from `SecureRandom`, base64url-encoded with an `ast_` prefix (47 characters), so a leaked token is easy to recognize and impossible to guess.
+- **Validation:** looked up in `assistants` on **every** `/api/ask` call, with no caching. Unknown, malformed and rotated tokens all get the same `401 INVALID_ASSISTANT_TOKEN`, so probing learns nothing.
+- **Rotation:** "Regenerate" in the dashboard (`POST /api/dashboard/assistant/regenerate`, behind a confirmation) replaces the token in place. The old one stops working on the next request, and the new embed code is shown.
+- **Scope:** a token is a public, read-only capability. It can only ask questions of its own organization's assistant. Bearer credentials are only read on `/api/dashboard/**`, so a token is useless there.
+
+### Authentication
+
+- **Accounts:** organizations register with email and password (bcrypt). Login gives the same 401 for an unknown email and a wrong password, and both paths run one bcrypt check, so responses don't reveal which emails exist.
+- **JWTs:** HS256, signed with `JWT_SECRET` (at least 32 bytes, checked at startup), carrying `sub` = organization ID, a 24-hour expiry and the issuer. They are verified by Spring Security's resource-server support, not a hand-written filter.
+- **Routes:** `/api/dashboard/**` requires a JWT. `/api/auth/**`, `/api/ask`, `/api/public/**`, `/widget.js` and the health check are public. **Everything else is denied** (401), so unknown paths reveal nothing.
+- **CORS:** `/api/ask` and `/api/public/**` accept any origin, because the widget runs on customer sites and uses no cookies. The dashboard API only accepts `APP_BASE_URL`.
+
+### Other safeguards
+
+- **Secrets:** `.env` is gitignored, and no credential is in code. AWS credentials come from the SDK's standard chain.
+- **Error responses:** errors never contain stack traces, SQL, AWS error text, ARNs, request IDs or model IDs. Those go to the server log, and the client gets `{"error","message"}` ([`docs/error-handling.md`](docs/error-handling.md)).
+- **Prompt injection:** uploaded text and questions are treated as data. Excerpts sit in labelled `<document>` tags that a chunk can't close, the system prompts tell the model not to follow instructions inside them, and decisions can't be injected at all because they aren't made by the model.
+- **XSS:** the widget and the React app render model output as text, never HTML.
+
+---
+
+## API
+
+Errors always use one shape: `{"error": "CODE", "message": "human-readable"}`.
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| `POST` | `/api/auth/register` | public | Create an organization and its assistant; returns a JWT |
+| `POST` | `/api/auth/login` | public | Log in; returns a JWT (24 h) |
+| `GET` | `/api/dashboard/me` | JWT | The organization's account details |
+| `GET` | `/api/dashboard/documents` | JWT | List documents (status, pages, size, chunks) and limits |
+| `POST` | `/api/dashboard/documents` | JWT | Upload a PDF (multipart `file`); processed before responding |
+| `GET` | `/api/dashboard/documents/{id}` | JWT | One document; another organization's gets 404 |
+| `DELETE` | `/api/dashboard/documents/{id}` | JWT | Delete a document, its chunks and its file |
+| `GET` | `/api/dashboard/assistant` | JWT | Assistant token, public URL, `<script>` and `<iframe>` embed code |
+| `POST` | `/api/dashboard/assistant/regenerate` | JWT | Rotate the token; the old one stops working immediately |
+| `POST` | `/api/dashboard/retrieval/preview` | JWT | `{"question"}` → the chunks retrieval would use, with every score (no LLM call) |
+| `GET` | `/api/dashboard/usage` | JWT | Asked / answered / couldn't-answer counts, a 14-day series (UTC), the latest 20 questions |
+| `POST` | `/api/ask` | assistant token | `{"assistantToken","question"}` → `{answer, outcome, references, decisionsUsed}` |
+| `GET` | `/api/public/assistants/{token}` | assistant token | The organization's display name, for the widget and public page |
+| `GET` | `/widget.js` | public | The embeddable chat widget |
+| `GET` | `/actuator/health` | public | Health check |
+
+The main error codes:
+
+| Area | Codes |
+|---|---|
+| Uploads | `INVALID_FILE_TYPE` (415), `INVALID_PDF` / `EMPTY_FILE` / `PAGE_LIMIT_EXCEEDED` (400), `FILE_TOO_LARGE` (413), `DOCUMENT_LIMIT_EXCEEDED` (409) |
+| `/api/ask` | `INVALID_ASSISTANT_TOKEN` (401), `EMPTY_QUESTION` / `QUESTION_TOO_LONG` (400), `LLM_UNAVAILABLE` (503) |
+| Infrastructure | `SERVICE_UNAVAILABLE` (503, database), `INTERNAL_ERROR` (500) |
+
+Bedrock throttling, 5xx errors and timeouts are retried once with backoff. Permanent errors (access
+denied, a wrong model ID) are not retried. A failing rule makes only its own decision `ERROR`.
+
+```bash
+curl -X POST localhost:8080/api/ask -H 'Content-Type: application/json' \
+  -d '{"assistantToken":"ast_…","question":"What is the minimum GPA for the Merit Scholarship?"}'
+```
+
+---
+
+## Known limitations and production improvements
+
+### Decisions made where the brief left room
+
+| Area | Decision |
+|---|---|
+| Chunking | Page-bounded, ~400 tokens (300–500), 15% overlap. Citations are exact, but a section running across a page break is split |
+| Retrieval | Hybrid 0.7 vector / 0.3 keyword, top 5, threshold 0.20. The keyword terms are OR-ed: AND-ing them would score 0 for any chunk missing a single word |
+| LLM access | `InvokeModel` with an Anthropic Messages body through the AWS SDK v2 `bedrockruntime`, as specified. No sampling parameters are sent. Optional `effort` |
+| Decomposition | Structured outputs (JSON schema from the question-type enum and the decision catalog), still parsed defensively. `BEDROCK_LLM_STRUCTURED_OUTPUT=false` turns it off for models without the feature |
+| Facts | Only facts the visitor states count. The one documented default: a scholarship the visitor doesn't mention counts as not held, and the reason says "assumed none" |
+| Rules | Easy Rules swallows rule exceptions, so a listener records them and makes the error final. A crashing condition can't fall through to a catch-all rule and give a confident wrong answer |
+| "Not found" | Returns no decisions, since a verdict with no grounded answer around it would be unexplained. They are still in `qa_log` |
+| Usage | Rejected requests (bad token, empty question) aren't counted. `UNABLE_TO_ANSWER` includes failures; `qa_log.outcome` separates `NOT_IN_KNOWLEDGE_BASE` from `FAILED` |
+| Audit | Written in short transactions of their own, so no database connection waits on Bedrock. Best-effort: an audit failure is logged and the visitor still gets the answer |
+| Upload response | A file that is accepted but then fails processing returns `201` with `status: FAILED` and a reason, because the document exists. Validation failures return 4xx and create nothing |
+| Errors | Every Bedrock failure is `LLM_UNAVAILABLE` to a visitor, including Titan failing on the question. A database outage is `503 SERVICE_UNAVAILABLE`, because with Neon's scale-to-zero it is most likely temporary |
+| Frontend | One `.env` for both apps; only `VITE_*` variables reach the browser. Uploads go one at a time (each request waits for embedding). Usage days are UTC |
+| Neon | Use the direct endpoint, not `-pooler`, because Flyway's advisory lock needs a session. Enabling pgvector needs an owner-level role |
+
+### Known limitations
+
+- **The decision rules encode one domain.** The three rules mirror the sample university's
+  scholarship policy (`test-data/org-a/Scholarship_Rules.pdf`) and are the same for every
+  organization. For an HR organization they rarely fire, which is correct but limited. The
+  catalog design makes adding rules cheap; per-organization rules are the real fix (below).
+- **The "no answer" threshold isn't calibrated against Titan** in this build. It was developed
+  with offline fakes; use the retrieval preview to set it per deployment.
+- **Processing is synchronous.** A 20-page upload waits for extraction and every embedding call
+  within the HTTP request.
+- **Files are on local disk**, so a second backend instance wouldn't see them.
+- **No OCR.** A scanned PDF fails with a clear reason.
+- **There is no rate limiting** on `/api/ask`. Anyone with a token can drive Bedrock cost.
+- **One login per organization.** There are no users, roles, password reset or email
+  verification. The JWT lives in `localStorage`, which is simple but readable by an XSS. React
+  and the widget render no HTML from the API, which keeps that risk low.
+- **Answers aren't streamed**, so a visitor waits for the whole answer, typically a few seconds.
+- **English only.** The keyword search uses the English text-search configuration, and the
+  prompts are in English.
+- **`qa_log` keeps visitors' questions indefinitely**, with no retention policy or redaction.
+
+### What production would add
+
+| Area | Improvement |
+|---|---|
+| Ingestion | An **async processing queue** (SQS + worker, or a job table) with status polling or webhooks; retries with backoff for embedding throttling; OCR (Textract) for scanned PDFs; re-indexing when the embedding model changes |
+| Storage | **S3** for PDFs (with SSE-KMS and per-organization prefixes) behind the existing `DocumentStorage` seam; presigned uploads straight from the browser |
+| Abuse and cost | **Rate limiting** per token and per IP on `/api/ask` (e.g. a token bucket in Redis or at the API gateway), an origin allow-list per assistant, per-organization monthly quotas, a WAF |
+| Scale and availability | **Multi-region** deployment with Neon read replicas, stateless backend instances behind a load balancer (the app holds no session state), an HNSW vector index once organizations grow past thousands of chunks, Bedrock cross-region inference profiles for capacity |
+| Decisions | **Per-organization rule parameters** (thresholds, weights, keyword lists) stored as data and edited in the dashboard, with versioning and an audit of which rule version decided each answer; a rules test harness per organization |
+| Quality | An evaluation set (like `test-data/test-questions.json`) run against the real model in CI; feedback buttons in the widget; a reranker; streaming answers |
+| Security | httpOnly session cookies with CSRF protection instead of `localStorage`; multiple users per organization with roles; password reset, email verification, MFA; token expiry or scoped tokens; secrets in AWS Secrets Manager; data-retention and PII-redaction policy for `qa_log` |
+| Operations | Structured logs and tracing (OpenTelemetry) across the pipeline stages; metrics for latency, Bedrock errors and the not-found rate; alerting; a container image and IaC for deployment (deliberately not built here, since the agreed setup has no containers); a paid Neon plan or its pooler for higher connection counts |
+
+---
 
 ## Stack
 
-Java 21 · Spring Boot 3.5 · Neon (PostgreSQL + pgvector) · Flyway · Apache PDFBox · Amazon
-Bedrock (Titan Text Embeddings v2, Claude) · Easy Rules 4.1 · React + Vite
+Java 21 · Spring Boot 3.5 · Spring Security (OAuth2 resource server, JWT) · Flyway · Neon
+(PostgreSQL + pgvector) · Apache PDFBox · AWS SDK for Java v2 · Amazon Bedrock (Titan Text
+Embeddings v2, Claude) · Easy Rules 4.1 · React 19 · TypeScript · Vite 7 · Tailwind CSS 4
+
+```
+backend/        Spring Boot API (packages above), Flyway migrations, prompts, tests
+frontend/       React dashboard and public assistant page
+embed-widget/   widget.js, its README, and a demo external page
+test-data/      two demo organizations, their PDFs and sources, 19 test questions
+scripts/        demo-data.mjs (load data, ask questions), error-checklist.sh
+docs/           architecture, isolation tests, error handling, demo script
+```

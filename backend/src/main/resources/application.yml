@@ -94,6 +94,11 @@ app:
     llm-model-id: ${BEDROCK_LLM_MODEL_ID:}
     # Output cap per call (thinking tokens count towards it on models that think).
     llm-max-tokens: 8192
+    # Transient Bedrock errors (throttling, 5xx, timeouts) are retried once with backoff.
+    # attempt-timeout caps one HTTP attempt (a long answer can take tens of seconds);
+    # call-timeout caps the whole call, including the retry and its backoff.
+    attempt-timeout: ${BEDROCK_ATTEMPT_TIMEOUT:60s}
+    call-timeout: ${BEDROCK_CALL_TIMEOUT:130s}
     # Optional output_config.effort (low/medium/high). Empty = the model's default; older
     # models such as Claude Haiku 4.5 reject the field.
     llm-effort: ${BEDROCK_LLM_EFFORT:}

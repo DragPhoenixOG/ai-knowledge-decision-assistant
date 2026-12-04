@@ -153,6 +153,9 @@ public class BedrockLlmClient implements LlmClient {
             body.put("output_config", outputConfig);
         }
 
+        // Off by default (LOGGING_LEVEL_COM_ASSISTANT_LLM=DEBUG turns it on): shows how the
+        // excerpts and decision results are combined into the prompt, e.g. for a demo.
+        log.debug("LLM {} prompt, user message:\n{}", purpose, user);
         long started = System.nanoTime();
         try {
             InvokeModelResponse response = bedrock.invokeModel(InvokeModelRequest.builder()
@@ -173,6 +176,8 @@ public class BedrockLlmClient implements LlmClient {
             log.info("LLM {} call: model={} stop_reason={} input_tokens={} output_tokens={} in {} ms", purpose,
                 modelId, reply.stopReason(), json.path("usage").path("input_tokens").asInt(),
                 json.path("usage").path("output_tokens").asInt(), (System.nanoTime() - started) / 1_000_000);
+            // Only the text blocks: any thinking block was skipped above and is never logged.
+            log.debug("LLM {} reply:\n{}", purpose, reply.text());
             return reply;
         } catch (SdkException e) {
             throw new LlmException("Bedrock " + purpose + " call to " + modelId + " failed: " + e.getMessage(), e);

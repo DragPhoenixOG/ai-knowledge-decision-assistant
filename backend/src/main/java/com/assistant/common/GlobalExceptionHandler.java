@@ -6,9 +6,11 @@ import com.assistant.llm.LlmException;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
@@ -21,8 +23,13 @@ import org.springframework.web.multipart.support.MissingServletRequestPartExcept
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 /**
- * Maps exceptions to the shared {@link ApiError} JSON shape. Extended with upload, LLM
- * and pipeline errors in later phases.
+ * Maps every exception to the shared {@link ApiError} JSON shape, {"error","message"}.
+ *
+ * <p>Known failures carry their own code and a user-safe message ({@link ApiException}).
+ * Upstream failures (Bedrock, the database) are logged in full here and answered with a
+ * generic message: AWS error text, request IDs, ARNs, SQL and stack traces never reach the
+ * client. Spring Security's 401/403 use the same shape ({@code JsonSecurityErrorHandlers}).
+ * See docs/error-handling.md for the full list of codes.
  */
 @RestControllerAdvice
 public class GlobalExceptionHandler {
@@ -112,6 +119,17 @@ public class GlobalExceptionHandler {
         log.error("LLM service failure", e);
         return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(new ApiError("LLM_UNAVAILABLE",
             "The assistant is temporarily unavailable. Please try again in a moment."));
+    }
+
+    /**
+     * The database can't be reached (e.g. Neon didn't resume within the connection timeout).
+     * A temporary condition, so 503 rather than a generic 500.
+     */
+    @ExceptionHandler({CannotCreateTransactionException.class, DataAccessResourceFailureException.class})
+    ResponseEntity<ApiError> handleDatabaseUnavailable(Exception e) {
+        log.error("Database unavailable", e);
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(new ApiError("SERVICE_UNAVAILABLE",
+            "The service is temporarily unavailable. Please try again in a moment."));
     }
 
     @ExceptionHandler(Exception.class)

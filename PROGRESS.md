@@ -214,8 +214,151 @@ acceptance check passes. Notes under each phase record how acceptance was verifi
       message; logout and the protected-route redirect. No page errors
     - `npm run build` (strict TypeScript) passes; backend `AskPipelineIntegrationTest` (6) adds
       usage-endpoint isolation between two organizations
-- [ ] Phase 10 — Error handling
-- [ ] Phase 11 — Multi-tenant isolation tests
-- [ ] Phase 12 — Test data
-- [ ] Phase 13 — README.md
-- [ ] Phase 14 — Demo video script
+- [x] **Phase 10 — Error handling**
+  - Most handling already existed from earlier phases (one `@RestControllerAdvice`, the
+    `{"error","message"}` shape, upload validation, `FAILED` documents with reasons, per-rule
+    error results). This phase closed the gaps and proved each case:
+    - Bedrock timeouts are configurable (`BEDROCK_ATTEMPT_TIMEOUT` 60 s, `BEDROCK_CALL_TIMEOUT`
+      130 s, retry included); the client setup is one `BedrockConfig.configure(...)` shared by
+      production and tests
+    - A Titan failure while embedding the visitor's question is now `503 LLM_UNAVAILABLE` (was
+      `AI_SERVICE_UNAVAILABLE`): one code for "the assistant is unavailable"
+    - Database unreachable (`CannotCreateTransactionException`, `DataAccessResourceFailureException`)
+      → `503 SERVICE_UNAVAILABLE` instead of a generic 500
+    - `docs/error-handling.md`: every code, how to trigger it, which test covers it
+    - `scripts/error-checklist.sh`: the checklist against a live backend (bash + curl; builds its
+      own test PDFs), plus `--bedrock-down` for the Bedrock failure cases
+  - Acceptance:
+    - `ErrorHandlingChecklistIntegrationTest` (9): each spec item in order, asserting status,
+      code and a body of exactly `error` + `message`; "no relevant knowledge" is a 200 with no
+      `error` field; a `policy_category` rule broken inside the running app (Mockito spy) gives
+      that decision `ERROR` while the other two are decided and the answer is still written; a
+      document left `PROCESSING` is failed by the sweeper with a reason
+    - `BedrockFaultsIntegrationTest` (9): the real AWS SDK client with production retry/timeout
+      settings against a local Bedrock stub. Throttled once → answered (3 Claude requests);
+      throttled or 5xx twice → 503 after exactly 2 attempts, audited as `FAILED`; 403
+      `AccessDeniedException` → 1 attempt, 503, no ARN / account ID / request ID / model ID in
+      the body; attempt slower than the 1 s test timeout → abandoned and retried; never answering
+      → 503 within the call budget; Titan failing on the question → 503 with no Claude call;
+      Titan failing during upload → `FAILED` with the embedding reason
+    - `GlobalExceptionHandlerTest` (6): exceptions carrying ARNs, request IDs, a Neon host, a
+      Hikari pool message and SQL come out as generic 503/500/413 bodies with none of it
+    - `scripts/error-checklist.sh` against `spring-boot:test-run` over real HTTP (Tomcat):
+      26/26 passed, including 11 MB and 26 MB uploads → 413 `FILE_TOO_LARGE`. `--bedrock-down`
+      against `spring-boot:run` with dummy AWS keys and invalid model IDs: 2/2 passed; real AWS
+      answered 403 (invalid security token), which was not retried, logged in full, and returned
+      as a generic `LLM_UNAVAILABLE` / document `FAILED`
+    - Full backend suite: 73 tests, all passing
+    - To verify on your side: `scripts/error-checklist.sh` against your Neon + Bedrock backend,
+      then once more with `--bedrock-down` after restarting with invalid model IDs
+- [x] **Phase 11 — Multi-tenant isolation tests**
+  - `MultiTenantIsolationIntegrationTest` (6 tests): Acme University (attendance, scholarship
+    PDFs) vs Globex Corporation (leave, remote-work PDFs), through the real HTTP API. Every
+    "blocked" check has a control showing that the same request works for the owner:
+    - Org A's assistant asked a question only org B's PDF answers → `NOT_IN_KNOWLEDGE_BASE`, no
+      org B text in the response, org A's `qa_log` or the LLM's context (`FakeLlmClient` now
+      records every excerpt it is given). Same with org B's sentence pasted verbatim, and in
+      reverse. A half-A/half-B question is answered from org A's documents only
+    - Org A's assistant token → 401 on every `/api/dashboard/**` endpoint, enumerated from
+      Spring's handler mappings at runtime (9 today) as `Bearer`, `?access_token=` and raw
+      header; nothing changed as a side effect; org A's JWT gets 2xx on all 9
+    - Org A's JWT on org B's document → 404, byte-for-byte the same as a nonexistent ID, for
+      both GET and DELETE; org B's row, chunks and file untouched
+    - Account, assistant, usage and retrieval preview are scoped; rotating A's token leaves B's
+    - A JWT with `sub` edited to org B, or with `"alg": "none"`, → 401
+  - New `GET /api/dashboard/documents/{id}` (org-scoped) so "fetch another organization's
+    document" is a literal check
+  - Mutation check: removing the organization filter from the retrieval SQL fails 3 tests;
+    looking documents up by ID alone fails the fetch/delete test (code restored afterwards)
+  - `docs/isolation-tests.md`: quotable summary, what was tested, results, mutation checks, how
+    isolation is enforced, related tests. README has a new "Security and tenant isolation"
+    section naming all six tests
+  - Full backend suite: 79 tests, all passing
+- [x] **Phase 12 — Test data**
+  - `test-data/org-a/` (Acme University) has 3 PDFs (10 pages, 21 KB):
+    - Scholarship_Rules (5 pages: Merit, Sports, Community Leadership, the strength score table, how to apply);
+    - Attendance_Policy (3 pages);
+    - Academic_Calendar (2 pages).
+  - `test-data/org-b/` (Globex Corporation) has 3 PDFs (8 pages, 16 KB): Leave_Policy (3), Remote_Work_Policy (2) and Expense_Policy (3).
+  - Each folder has a README describing every page and the deliberate overlaps (the same "leave of absence" words in both organizations, with different facts).
+  - The PDFs are generated from Markdown in `test-data/source/` by `test-data/generate_pdfs.py` (ReportLab):
+    - explicit page breaks, so page references stay stable (the script fails if a page overflows);
+    - running headers and "Page N of M" footers, like real documents;
+    - byte-for-byte reproducible output.
+  - `test-data/test-questions.md` and `.json` hold 19 questions:
+    - Acme: A1–A12; Globex: B1–B7.
+    - Every category is covered: direct (4), policy (3), procedural (3), multi-condition (4), several decisions (A7: BOOLEAN + CHOICE + SCORE = 80), comparison (1), not in the knowledge base (3, two of them another organization's topic).
+    - Each question lists the expected outcome, pages, decision values and what a good answer says.
+  - `scripts/demo-data.mjs` (Node 20+, no dependencies):
+    - `setup` registers or logs in both organizations and uploads their PDFs. It is idempotent: READY files are skipped, FAILED ones replaced. It prints the logins and assistant URLs.
+    - `ask [IDs]` asks the questions and flags `DIFFERS` / `ISOLATION` against the expectations. With the offline fakes it doesn't check wording.
+  - `TestDataIntegrationTest` (4 tests) uploads the real PDFs into two fresh organizations and checks:
+    - every page of every PDF is chunked under its own page number, with one unique phrase per page (18) found on exactly that page;
+    - all 19 questions cite only the asking organization's documents with valid pages, and only that organization's excerpts reach the LLM; A4 and B3 (same words) cite Attendance_Policy p3 and Leave_Policy p3 respectively;
+    - A3, A5–A9 and B2 produce exactly the expected decisions;
+    - A12 and B7 are not found, and the LLM is never called for them.
+  - The offline fake LLM now:
+    - requests `policy_category` for policy questions (as the catalog tells the real model);
+    - quotes the sentence that best matches the question.
+
+    Two `AskPipelineIntegrationTest` assertions that assumed the old behaviour were updated. The direct-info test now asks a direct-info question, and the "model said not found" test checks that the audit log keeps the decision that ran.
+  - Mutation checks (code restored afterwards):
+    - shifting PDF page numbers by one fails the page test;
+    - expecting strength 81 fails the decision test.
+  - Run against `spring-boot:test-run` over HTTP:
+    - `setup` loads both organizations, and a second run skips all 6 files.
+    - `ask` gives 16/19 as expected. The three that differ come from the bag-of-words fake, not the data, and are explained in `test-questions.md`:
+      - A11: the fake never says "not found";
+      - B4: "work" pulls in the Remote Work Policy;
+      - B6: scores 0.195 against the 0.20 threshold.
+  - Full backend suite: 83 tests, all passing.
+  - To verify on your side:
+    1. Run `node scripts/demo-data.mjs setup` and then `ask` against your Neon + Bedrock backend.
+    2. If A11, B4 or B6 still differ, calibrate `RETRIEVAL_MIN_SCORE` with `POST /api/dashboard/retrieval/preview`.
+- [x] **Phase 13 — README.md**
+  - The root `README.md` was rewritten as the final document, in the brief's order:
+    1. **Setup:** prerequisites (Java 21, Node 20.19+, Neon, Bedrock model access); a table of every environment variable; backend, frontend and demo-data commands; the "remote database, no Docker" note; Neon cold starts with the HikariCP settings; running without AWS; the test suite and what its main tests prove.
+    2. **Architecture:** a Mermaid component diagram, the components (frontend routes, widget, backend packages, data), and an ASCII diagram of the 9-step `/api/ask` flow with the LLM / System 1 split marked.
+    3. **Knowledge base:** upload checks, chunking (page-bounded, ~400 tokens, 300–500, 15% overlap), Titan v2 embeddings, hybrid retrieval (0.7/0.3, top 5), the two-layer "no answer" threshold (0.20) and how to calibrate it, how page references are preserved end to end.
+    4. **AI architecture:** which calls are LLM vs System 1; both LLM calls; the three rules; *why each decision is a rule, not a prompt*; parallelism; how recombination works. A three-decision example (test question A7) shows `decomposition_json` and `decisions_json` as stored in `qa_log`, plus the log lines per stage.
+    5. **Security:** tenant isolation, with the six isolation tests named and linked to `docs/isolation-tests.md`; assistant-token generation, validation and rotation; authentication and route rules; secrets, error hygiene, prompt injection, XSS.
+    6. **API:** endpoint table and error codes.
+    7. **Known limitations and production improvements:** decisions taken where the brief left room (consolidating the running log), known limitations, and what production would add (async ingestion queue, S3, rate limiting, multi-region, per-organization rules, evaluation in CI, security and operations).
+  - `docs/architecture.md`:
+    - component diagram;
+    - sequence diagrams for `/api/ask` (with the parallel decisions) and for upload;
+    - the dashboard auth flow;
+    - an ER diagram with the tenant keys and composite foreign keys;
+    - a table of the LLM / System 1 boundary;
+    - the development deployment.
+  - Checks:
+    - all five Mermaid diagrams render with Mermaid 11 in headless Chromium, and the overview was checked visually;
+    - every relative link and anchor in the Markdown files resolves, except `docs/demo-script.md`, which arrives in Phase 14;
+    - every behaviour the README states was re-checked against the code (log formats, defaults, error codes, test names).
+- [x] **Phase 14 — Demo video script**
+  - `docs/demo-script.md` is a timed outline of 13–14 minutes, in the assignment's four sections:
+    - product walkthrough (4 min): register, upload and manage PDFs (including a rejected non-PDF and a delete), the assistant link and embed code, the widget embedded in `demo-external-page.html` with the cited page shown in the PDF, the public page, usage;
+    - architecture (2.5 min): the component, sequence and data-model diagrams from `docs/architecture.md`;
+    - AI decision flow (4 min): question A7 (BOOLEAN + CHOICE + SCORE) traced through the retrieval log, the decomposition JSON, the `System 1: 3 decision(s) in … ms` line, the orchestrator and rule code, `qa_log`'s two columns in Neon's SQL Editor, the assembled answer prompt, the final answer and the `/api/ask` response; then A8 for a missing fact;
+    - multi-tenant isolation (2 min): B7 and A11 cross-questions ("not found"), A4 vs B3 (same words, different answers), token rotation breaking the old embed, and the isolation test run.
+
+    Every step names the screen, the action, what to point at and what to say. A preparation checklist and a "what if it goes wrong" table are included.
+  - The script never exposes chain-of-thought: it shows only the structured decomposition, the rule results and the answer.
+  - To make "how the results are combined into the final prompt" visible, `BedrockLlmClient` has opt-in DEBUG logging:
+    - `LOGGING_LEVEL_COM_ASSISTANT_LLM=DEBUG` logs each call's rendered user message and the model's text reply;
+    - thinking blocks are discarded before logging;
+    - it is off by default, because it logs visitors' questions.
+
+    A new `BedrockLlmClientTest` case checks that the answer prompt is logged with its `<documents>` and `<decision_results>` blocks and that a thinking block never is. Mutation check: logging the raw response fails it. Both ways of turning the level on (environment variable and `.env` property) were checked against the running app.
+  - `scripts/demo-data.mjs setup globex` (or `acme`) loads one organization, so Globex can be preloaded while Acme is created on camera.
+  - Rehearsed against `spring-boot:test-run` and the Vite dev server in headless Chromium:
+    - log in;
+    - Assistant page (labels: Public link, Copy link, Open, Chat widget, Inline (iframe), Copy code, Regenerate link);
+    - A7 on the public page ("How this was decided · 3 rule checks": Eligible, Financial, 80 / 100);
+    - Usage;
+    - B7 on Globex ("Not in the documents");
+    - the widget on the demo external page answering A5 with a "Scholarship_Rules.pdf — Page 2" chip.
+
+    Every label and log line the script names was checked against the app or the code.
+  - Full backend suite: 84 tests, all passing.
+  - To do on your side: rehearse against Neon + Bedrock (`setup`, then `ask A1 A4 A7 A8 A11 B3 B7`), then record.

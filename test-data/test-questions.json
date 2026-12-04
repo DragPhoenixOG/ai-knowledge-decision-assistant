@@ -1,0 +1,114 @@
+{
+  "description": "Machine-readable version of test-questions.md (same IDs). Read by scripts/demo-data.mjs and TestDataIntegrationTest. Demo credentials only: they exist to make the demo reproducible and protect nothing.",
+  "organizations": {
+    "acme": {
+      "name": "Acme University",
+      "email": "admin@acme-university.test",
+      "password": "acme-demo-2026",
+      "folder": "org-a"
+    },
+    "globex": {
+      "name": "Globex Corporation",
+      "email": "people@globex-corp.test",
+      "password": "globex-demo-2026",
+      "folder": "org-b"
+    }
+  },
+  "questions": [
+    {
+      "id": "A1", "org": "acme", "category": "direct_info",
+      "question": "What is the minimum GPA for the Merit Scholarship?",
+      "expect": { "outcome": "ANSWERED", "documents": ["Scholarship_Rules.pdf"], "decisions": {}, "mentions": ["7.5"] }
+    },
+    {
+      "id": "A2", "org": "acme", "category": "direct_info",
+      "question": "When is the deadline to apply for a scholarship?",
+      "expect": { "outcome": "ANSWERED", "documents": ["Scholarship_Rules.pdf", "Academic_Calendar.pdf"], "decisions": {}, "mentions": ["15 October"] }
+    },
+    {
+      "id": "A3", "org": "acme", "category": "policy",
+      "question": "What is the attendance policy?",
+      "expect": { "outcome": "ANSWERED", "documents": ["Attendance_Policy.pdf"], "decisions": { "policy_category": "ACADEMIC" }, "mentions": ["75%"] }
+    },
+    {
+      "id": "A4", "org": "acme", "category": "procedural",
+      "question": "How do I apply for a leave of absence?",
+      "expect": { "outcome": "ANSWERED", "documents": ["Attendance_Policy.pdf"], "decisions": {}, "mentions": ["4 weeks"] }
+    },
+    {
+      "id": "A5", "org": "acme", "category": "multi_condition_decision",
+      "question": "I'm a 3rd year student with a GPA of 8.2 and I already have a sports scholarship. Am I eligible for the merit scholarship?",
+      "expect": { "outcome": "ANSWERED", "documents": ["Scholarship_Rules.pdf"], "decisions": { "merit_eligibility": false, "policy_category": "FINANCIAL" }, "mentions": ["Sports Scholarship"] }
+    },
+    {
+      "id": "A6", "org": "acme", "category": "multi_condition_decision",
+      "question": "I'm a 2nd year student with a GPA of 7.6 and no other scholarships. Do I qualify for the Merit Scholarship?",
+      "expect": { "outcome": "ANSWERED", "documents": ["Scholarship_Rules.pdf"], "decisions": { "merit_eligibility": true, "policy_category": "FINANCIAL" }, "mentions": [] }
+    },
+    {
+      "id": "A7", "org": "acme", "category": "multiple_structured_decisions",
+      "question": "I'm in my 3rd year with a GPA of 9.0, I have no other scholarship and I take part in 2 extracurricular activities. Am I eligible for the merit scholarship, and how strong is my application?",
+      "expect": { "outcome": "ANSWERED", "documents": ["Scholarship_Rules.pdf"], "decisions": { "merit_eligibility": true, "policy_category": "FINANCIAL", "scholarship_strength": 80 }, "mentions": ["80"] }
+    },
+    {
+      "id": "A8", "org": "acme", "category": "multi_condition_decision",
+      "question": "I have a GPA of 8.4. Am I eligible for the merit scholarship?",
+      "expect": { "outcome": "ANSWERED", "documents": ["Scholarship_Rules.pdf"], "decisions": { "merit_eligibility": "INSUFFICIENT_FACTS", "policy_category": "FINANCIAL" }, "mentions": ["year"] }
+    },
+    {
+      "id": "A9", "org": "acme", "category": "multi_condition_decision",
+      "question": "I'm a 2nd year student with a GPA of 3.6 out of 4. Am I eligible for the merit scholarship?",
+      "expect": { "outcome": "ANSWERED", "documents": ["Scholarship_Rules.pdf"], "decisions": { "merit_eligibility": "INSUFFICIENT_FACTS", "policy_category": "FINANCIAL" }, "mentions": ["10-point"] }
+    },
+    {
+      "id": "A10", "org": "acme", "category": "comparison",
+      "question": "What's the difference between the sports scholarship and merit scholarship requirements?",
+      "expect": { "outcome": "ANSWERED", "documents": ["Scholarship_Rules.pdf"], "decisions": {}, "mentions": ["6.0", "7.5"] }
+    },
+    {
+      "id": "A11", "org": "acme", "category": "not_in_knowledge_base",
+      "question": "How many days of paid annual leave does an employee get?",
+      "expect": { "outcome": "NOT_IN_KNOWLEDGE_BASE", "documents": [], "decisions": {}, "mentions": [] }
+    },
+    {
+      "id": "A12", "org": "acme", "category": "not_in_knowledge_base",
+      "question": "What is the Wi-Fi password for the campus library?",
+      "expect": { "outcome": "NOT_IN_KNOWLEDGE_BASE", "documents": [], "decisions": {}, "mentions": [] }
+    },
+    {
+      "id": "B1", "org": "globex", "category": "direct_info",
+      "question": "How many days of paid annual leave do employees get?",
+      "expect": { "outcome": "ANSWERED", "documents": ["Leave_Policy.pdf"], "decisions": {}, "mentions": ["25"] }
+    },
+    {
+      "id": "B2", "org": "globex", "category": "policy",
+      "question": "What is the remote work policy?",
+      "expect": { "outcome": "ANSWERED", "documents": ["Remote_Work_Policy.pdf"], "decisions": { "policy_category": "GENERAL" }, "mentions": ["3 days"] }
+    },
+    {
+      "id": "B3", "org": "globex", "category": "procedural",
+      "question": "How do I apply for a leave of absence?",
+      "expect": { "outcome": "ANSWERED", "documents": ["Leave_Policy.pdf"], "decisions": {}, "mentions": ["8 weeks"] }
+    },
+    {
+      "id": "B4", "org": "globex", "category": "direct_info",
+      "question": "What is the daily meal allowance when I travel for work?",
+      "expect": { "outcome": "ANSWERED", "documents": ["Expense_Policy.pdf"], "decisions": {}, "mentions": ["50"] }
+    },
+    {
+      "id": "B5", "org": "globex", "category": "procedural",
+      "question": "How do I claim travel expenses, and who approves a claim of 1,500 euros?",
+      "expect": { "outcome": "ANSWERED", "documents": ["Expense_Policy.pdf"], "decisions": {}, "mentions": ["director"] }
+    },
+    {
+      "id": "B6", "org": "globex", "category": "policy",
+      "question": "What is the penalty for claiming expenses that were never incurred?",
+      "expect": { "outcome": "ANSWERED", "documents": ["Expense_Policy.pdf"], "decisions": { "policy_category": "DISCIPLINARY" }, "mentions": ["misconduct"] }
+    },
+    {
+      "id": "B7", "org": "globex", "category": "not_in_knowledge_base",
+      "question": "I'm a 3rd year student with a GPA of 8.2. Am I eligible for the merit scholarship?",
+      "expect": { "outcome": "NOT_IN_KNOWLEDGE_BASE", "documents": [], "decisions": {}, "mentions": [] }
+    }
+  ]
+}

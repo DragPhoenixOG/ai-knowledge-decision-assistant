@@ -4,11 +4,13 @@ import com.assistant.common.ApiException;
 import com.assistant.config.AppProperties;
 import com.assistant.decision.DecisionOrchestrator;
 import com.assistant.decision.DecisionResult;
+import com.assistant.knowledgebase.EmbeddingException;
 import com.assistant.knowledgebase.RetrievalResult;
 import com.assistant.knowledgebase.RetrievalService;
 import com.assistant.knowledgebase.RetrievedChunk;
 import com.assistant.llm.Decomposition;
 import com.assistant.llm.LlmClient;
+import com.assistant.llm.LlmException;
 import com.assistant.pipeline.AskDtos.AskResponse;
 import com.assistant.pipeline.AskDtos.Outcome;
 import com.assistant.pipeline.AskDtos.Reference;
@@ -104,7 +106,13 @@ public class AskPipelineService {
         private AskResponse execute() {
             // 3. Retrieval over this organization's chunks only. Nothing relevant: answer
             //    "not in the knowledge base" without asking the LLM to improvise.
-            RetrievalResult retrieval = retrievalService.search(assistant.organizationId(), question);
+            RetrievalResult retrieval;
+            try {
+                retrieval = retrievalService.search(assistant.organizationId(), question);
+            } catch (EmbeddingException e) {
+                // To a visitor any Bedrock outage is the same: one code, LLM_UNAVAILABLE.
+                throw new LlmException("Could not embed the question", e);
+            }
             if (!retrieval.relevant()) {
                 return notInKnowledgeBase();
             }

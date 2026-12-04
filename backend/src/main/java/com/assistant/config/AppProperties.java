@@ -29,7 +29,11 @@ public record AppProperties(
         String llmModelId,
         int llmMaxTokens,
         String llmEffort,
-        boolean llmStructuredOutput) {
+        boolean llmStructuredOutput,
+        /** Time limit for one HTTP attempt to Bedrock. */
+        Duration attemptTimeout,
+        /** Time limit for a whole call, including the retry and its backoff. */
+        Duration callTimeout) {
     }
 
     public record Storage(String root) {
