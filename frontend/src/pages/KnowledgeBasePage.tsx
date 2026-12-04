@@ -3,7 +3,7 @@ import { Link } from 'react-router'
 import { ApiError, api, uploadDocument } from '../api/client'
 import type { DocumentList, DocumentView, Limits } from '../api/types'
 import { useAuth } from '../auth/AuthContext'
-import { CloseIcon, FileIcon, TrashIcon, UploadIcon } from '../components/icons'
+import { CloseIcon, FileIcon, RefreshIcon, TrashIcon, UploadIcon } from '../components/icons'
 import { Alert, Badge, Button, Card, ConfirmDialog, PageHeader, PageLoading, Spinner, cx } from '../components/ui'
 import { formatBytes, formatRelative, plural } from '../lib/format'
 import { useResource } from '../lib/useResource'
@@ -14,6 +14,8 @@ interface UploadItem {
   phase: 'queued' | 'uploading' | 'processing' | 'failed'
   progress: number
   error?: string
+  /** A failure worth trying again (network or server trouble), unlike a file that was rejected. */
+  retryable?: boolean
 }
 
 type Notice = { tone: 'success' | 'error'; text: string } | null
@@ -83,7 +85,11 @@ export function KnowledgeBasePage() {
             ? { tone: 'success', text: `${doc.filename} is ready: ${plural(doc.pageCount ?? 0, 'page')}, ${plural(doc.chunkCount, 'section')} indexed.` }
             : { tone: 'error', text: `${doc.filename} could not be processed: ${doc.errorMessage ?? 'unknown error'}` })
         } catch (e) {
-          update(next.id, { phase: 'failed', error: e instanceof ApiError ? e.message : 'Upload failed. Please try again.' })
+          update(next.id, {
+            phase: 'failed',
+            error: e instanceof ApiError ? e.message : 'Upload failed. Check your connection and try again.',
+            retryable: !(e instanceof ApiError) || e.status >= 500 || e.status === 408 || e.status === 429,
+          })
         }
         await reloadDocs(true)
       }
@@ -111,6 +117,38 @@ export function KnowledgeBasePage() {
     setUploads((existing) => [...existing, ...items])
     queue.current.push(...items.filter((u) => u.phase === 'queued'))
     void pump()
+  }
+
+  /** Sends a failed upload again (same file). */
+  function retryUpload(item: UploadItem) {
+    if (slotsLeft <= 0) return
+    setNotice(null)
+    const again: UploadItem = { ...item, phase: 'queued', progress: 0, error: undefined, retryable: undefined }
+    setUploads((items) => items.map((u) => (u.id === item.id ? again : u)))
+    queue.current.push(again)
+    void pump()
+  }
+
+  /** Processes a FAILED document again from the PDF already stored on the server. */
+  const [retrying, setRetrying] = useState<Set<string>>(new Set())
+  async function retryDocument(doc: DocumentView) {
+    setNotice(null)
+    setRetrying((ids) => new Set(ids).add(doc.id))
+    try {
+      const result = await api.retryDocument(doc.id)
+      setNotice(result.status === 'READY'
+        ? { tone: 'success', text: `${result.filename} is ready: ${plural(result.pageCount ?? 0, 'page')}, ${plural(result.chunkCount, 'section')} indexed.` }
+        : { tone: 'error', text: `${result.filename} still could not be processed: ${result.errorMessage ?? 'unknown error'}` })
+    } catch (e) {
+      setNotice({ tone: 'error', text: e instanceof ApiError ? e.message : `Could not retry ${doc.filename}. Please try again.` })
+    } finally {
+      setRetrying((ids) => {
+        const next = new Set(ids)
+        next.delete(doc.id)
+        return next
+      })
+      await reloadDocs(true)
+    }
   }
 
   // While a document is PROCESSING (e.g. uploaded from another tab), refresh until it settles.
@@ -178,12 +216,14 @@ export function KnowledgeBasePage() {
             {uploads.length > 0 && (
               <ul className="space-y-2" aria-label="Uploads">
                 {uploads.map((u) => (
-                  <UploadRow key={u.id} item={u} onDismiss={() => setUploads((items) => items.filter((x) => x.id !== u.id))} />
+                  <UploadRow key={u.id} item={u} canRetry={slotsLeft > 0} onRetry={() => retryUpload(u)}
+                    onDismiss={() => setUploads((items) => items.filter((x) => x.id !== u.id))} />
                 ))}
               </ul>
             )}
 
-            <DocumentsCard documents={documents} data={docs.data} onDelete={(d) => { setDeleteError(null); setPendingDelete(d) }} />
+            <DocumentsCard documents={documents} data={docs.data} retrying={retrying} onRetry={(d) => void retryDocument(d)}
+              onDelete={(d) => { setDeleteError(null); setPendingDelete(d) }} />
           </>
         )}
       </div>
@@ -259,7 +299,12 @@ function UploadZone({ limits, disabled, atLimit, onFiles }: {
   )
 }
 
-function UploadRow({ item, onDismiss }: { item: UploadItem; onDismiss: () => void }) {
+function UploadRow({ item, canRetry, onRetry, onDismiss }: {
+  item: UploadItem
+  canRetry: boolean
+  onRetry: () => void
+  onDismiss: () => void
+}) {
   const label = item.phase === 'queued' ? 'Waiting…'
     : item.phase === 'uploading' ? `Uploading… ${Math.round(item.progress * 100)}%`
     : item.phase === 'processing' ? 'Processing: reading pages and indexing text…'
@@ -279,6 +324,12 @@ function UploadRow({ item, onDismiss }: { item: UploadItem; onDismiss: () => voi
           </div>
         )}
       </div>
+      {item.phase === 'failed' && item.retryable && (
+        <Button variant="secondary" size="sm" onClick={onRetry} disabled={!canRetry} icon={<RefreshIcon size={14} />}
+          aria-label={`Retry uploading ${item.file.name}`}>
+          Retry
+        </Button>
+      )}
       {item.phase === 'failed' && (
         <button type="button" onClick={onDismiss} className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600" aria-label={`Dismiss ${item.file.name}`}>
           <CloseIcon size={16} />
@@ -294,9 +345,11 @@ function StatusBadge({ doc }: { doc: DocumentView }) {
   return <Badge tone="amber" icon={<Spinner className="size-3" />}>Processing</Badge>
 }
 
-function DocumentsCard({ documents, data, onDelete }: {
+function DocumentsCard({ documents, data, retrying, onRetry, onDelete }: {
   documents: DocumentView[]
   data: DocumentList | null
+  retrying: Set<string>
+  onRetry: (doc: DocumentView) => void
   onDelete: (doc: DocumentView) => void
 }) {
   if (!data) return null
@@ -326,11 +379,19 @@ function DocumentsCard({ documents, data, onDelete }: {
                   {doc.pageCount != null && <>{plural(doc.pageCount, 'page')} · </>}
                   {formatBytes(doc.sizeBytes)} · uploaded <time dateTime={doc.uploadedAt} title={new Date(doc.uploadedAt).toLocaleString()}>{formatRelative(doc.uploadedAt)}</time>
                 </p>
-                {doc.status === 'FAILED' && doc.errorMessage && (
+                {retrying.has(doc.id) ? (
+                  <p className="mt-1 text-sm text-slate-500" aria-live="polite">Retrying: reading pages and indexing text…</p>
+                ) : doc.status === 'FAILED' && doc.errorMessage && (
                   <p className="mt-1 text-sm text-red-700">{doc.errorMessage}</p>
                 )}
               </div>
-              <Button variant="ghost" size="sm" onClick={() => onDelete(doc)} disabled={doc.status === 'PROCESSING'}
+              {doc.status === 'FAILED' && (
+                <Button variant="secondary" size="sm" onClick={() => onRetry(doc)} loading={retrying.has(doc.id)}
+                  aria-label={`Retry processing ${doc.filename}`} icon={<RefreshIcon size={14} />}>
+                  Retry
+                </Button>
+              )}
+              <Button variant="ghost" size="sm" onClick={() => onDelete(doc)} disabled={doc.status === 'PROCESSING' || retrying.has(doc.id)}
                 aria-label={`Delete ${doc.filename}`} icon={<TrashIcon size={16} />}>
                 <span className="hidden sm:inline">Delete</span>
               </Button>

@@ -8,6 +8,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -20,6 +21,8 @@ import org.slf4j.LoggerFactory;
 abstract class AbstractLlmClient implements LlmClient {
 
     private static final Logger log = LoggerFactory.getLogger(AbstractLlmClient.class);
+    private static final Pattern CLOSING_TAG =
+        Pattern.compile("</(turn|visitor|assistant|conversation|documents?|question)", Pattern.CASE_INSENSITIVE);
 
     protected final ObjectMapper objectMapper;
     protected final PromptTemplates prompts;
@@ -43,11 +46,13 @@ abstract class AbstractLlmClient implements LlmClient {
     protected abstract Reply invoke(String purpose, String system, String user, Map<String, Object> schema);
 
     @Override
-    public Decomposition understand(String question, List<RetrievedChunk> context) {
+    public Decomposition understand(String question, List<ConversationTurn> history, List<RetrievedChunk> context) {
         String system = prompts.render(PromptTemplates.DECOMPOSITION_SYSTEM,
             Map.of("decision_catalog", DecisionCatalog.promptText()));
-        String user = prompts.render(PromptTemplates.DECOMPOSITION_USER,
-            Map.of("documents", formatDocuments(context), "question", question));
+        String user = prompts.render(PromptTemplates.DECOMPOSITION_USER, Map.of(
+            "conversation", formatConversation(history),
+            "documents", formatDocuments(context),
+            "question", question));
 
         Reply reply = invoke("decomposition", system, user,
             settings.llmStructuredOutput() ? DecompositionSchema.SCHEMA : null);
@@ -63,9 +68,10 @@ abstract class AbstractLlmClient implements LlmClient {
     }
 
     @Override
-    public String generateAnswer(String question, Decomposition decomposition, List<DecisionResult> decisions,
-                                 List<RetrievedChunk> context) {
+    public String generateAnswer(String question, List<ConversationTurn> history, Decomposition decomposition,
+                                 List<DecisionResult> decisions, List<RetrievedChunk> context) {
         String user = prompts.render(PromptTemplates.ANSWER_USER, Map.of(
+            "conversation", formatConversation(history),
             "documents", formatDocuments(context),
             "decisions", formatDecisions(decisions),
             "question_type", decomposition.questionType().json(),
@@ -82,6 +88,13 @@ abstract class AbstractLlmClient implements LlmClient {
         }
         if (text.startsWith(NOT_IN_KNOWLEDGE_BASE)) {
             return NOT_IN_KNOWLEDGE_BASE;
+        }
+        if (text.contains(NOT_IN_KNOWLEDGE_BASE)) {
+            // A partial answer followed by the marker: keep the answer, drop the marker.
+            text = text.replace(NOT_IN_KNOWLEDGE_BASE, "").strip();
+            if (text.isEmpty()) {
+                return NOT_IN_KNOWLEDGE_BASE;
+            }
         }
         if (reply.isTruncated()) {
             log.warn("Answer hit max_tokens ({}); returning it truncated", settings.llmMaxTokens());
@@ -105,6 +118,28 @@ abstract class AbstractLlmClient implements LlmClient {
                 .append("\n</document>\n");
         }
         return out.toString().strip();
+    }
+
+    /**
+     * Earlier turns, oldest first. They come from the client, so a turn can't close its own tags
+     * and pose as part of the prompt.
+     */
+    static String formatConversation(List<ConversationTurn> history) {
+        if (history.isEmpty()) {
+            return "(none: this is the visitor's first question)";
+        }
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < history.size(); i++) {
+            ConversationTurn turn = history.get(i);
+            out.append("<turn index=\"").append(i + 1).append("\">\n<visitor>\n")
+                .append(neutralizeTags(turn.question())).append("\n</visitor>\n<assistant>\n")
+                .append(neutralizeTags(turn.answer())).append("\n</assistant>\n</turn>\n");
+        }
+        return out.toString().strip();
+    }
+
+    private static String neutralizeTags(String text) {
+        return CLOSING_TAG.matcher(text == null ? "" : text.strip()).replaceAll("</ $1");
     }
 
     String formatDecisions(List<DecisionResult> decisions) {

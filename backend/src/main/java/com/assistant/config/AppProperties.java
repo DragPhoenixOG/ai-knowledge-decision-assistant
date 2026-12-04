@@ -47,7 +47,12 @@ public record AppProperties(
         Duration staleProcessingAfter) {
     }
 
-    public record Ask(int maxQuestionLength) {
+    /**
+     * @param maxHistoryTurns        earlier turns of the chat used for a follow-up question; older
+     *                               ones the client sends are ignored
+     * @param maxHistoryAnswerLength earlier answers are cut to this many characters
+     */
+    public record Ask(int maxQuestionLength, int maxHistoryTurns, int maxHistoryAnswerLength) {
     }
 
     /** @param minScore the "not in the knowledge base" threshold; null means the embedding model's default */

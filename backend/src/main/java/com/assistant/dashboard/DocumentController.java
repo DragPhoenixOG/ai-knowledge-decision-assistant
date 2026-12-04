@@ -55,6 +55,15 @@ public class DocumentController {
         return knowledgeBase.get(principal.organizationId(), id);
     }
 
+    /**
+     * Processes a FAILED document again from its stored PDF. Returns the document, READY or
+     * FAILED with a new reason; 409 if it isn't FAILED.
+     */
+    @PostMapping("/{id}/retry")
+    public DocumentView retry(@AuthenticationPrincipal OrgPrincipal principal, @PathVariable UUID id) {
+        return ingestion.retry(principal.organizationId(), id);
+    }
+
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void delete(@AuthenticationPrincipal OrgPrincipal principal, @PathVariable UUID id) {

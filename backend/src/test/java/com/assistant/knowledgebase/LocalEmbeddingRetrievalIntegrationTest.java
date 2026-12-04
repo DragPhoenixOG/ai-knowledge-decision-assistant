@@ -39,9 +39,10 @@ import org.springframework.test.context.DynamicPropertySource;
  * committed test data: the three organizations' PDFs (org-a, org-b, org-c) and their questions.
  * Only the LLM is faked; embeddings and the hybrid search are real.
  *
- * <p>Checks that every answerable question's best chunk comes from the right document, and that
- * the model's default "not in the knowledge base" threshold (0.40) sits between the questions
- * the documents answer and those they don't.
+ * <p>Checks that every answerable question's best chunk comes from the right document and
+ * scores above the model's default "not in the knowledge base" threshold (0.35), which uncovered
+ * questions stay below, apart from the few listed in {@link #LEFT_TO_THE_LLM}. Also checks that
+ * a follow-up question finds its document through the earlier question.
  */
 @SpringBootTest(properties = "app.embedding.provider=local")
 @ActiveProfiles("test")
@@ -65,14 +66,18 @@ class LocalEmbeddingRetrievalIntegrationTest {
         new Question("C6", "org-c", "Can I check out late?", List.of("Hotel_Services_and_Amenities.pdf")),
         new Question("C7", "org-c", "Do you allow pets?", List.of("Guest_Conduct_and_House_Rules.pdf")),
         new Question("C8", "org-c", "Do you have a casino?", List.of()),
-        new Question("C9", "org-c", "Who won the football world cup?", List.of()));
+        new Question("C9", "org-c", "Who won the football world cup?", List.of()),
+        new Question("C10", "org-c", "What does Ash Hospitality do?", List.of("About_Ash_Hospitality.pdf")),
+        new Question("C11", "org-c", "How can I book an appointment?",
+            List.of("About_Ash_Hospitality.pdf", "Hotel_Services_and_Amenities.pdf")));
 
     /**
-     * Not covered, but above any usable threshold: Acme's leave-of-absence page is close to a
-     * question about employees' annual leave. The LLM's "not in the knowledge base" reply covers
-     * these; see test-data/test-questions.md.
+     * Not covered, but scoring above 0.35, so they reach the LLM, whose "not in the knowledge base"
+     * reply covers them (see test-data/test-questions.md). A11: Acme's leave-of-absence page is
+     * close to a question about employees' annual leave (0.59). B7 (0.38) and C8, a casino (0.39),
+     * are near misses: the price of a threshold low enough for vaguely worded questions.
      */
-    private static final List<String> LEFT_TO_THE_LLM = List.of("A11");
+    private static final List<String> LEFT_TO_THE_LLM = List.of("A11", "B7", "C8");
 
     record Question(String id, String folder, String text, List<String> documents) {
     }
@@ -143,7 +148,7 @@ class LocalEmbeddingRetrievalIntegrationTest {
                 continue;
             }
             RetrievalResult result = retrieval.search(orgs.get(q.folder()), q.text());
-            assertThat(result.minScore()).isEqualTo(0.40);
+            assertThat(result.minScore()).isEqualTo(0.35);
             assertThat(result.relevant()).as(q.id() + " relevant (top score " + result.topScore() + ")").isTrue();
             assertThat(result.candidates().get(0).documentName()).as(q.id() + " best chunk")
                 .isIn(q.documents());
@@ -159,6 +164,19 @@ class LocalEmbeddingRetrievalIntegrationTest {
             RetrievalResult result = retrieval.search(orgs.get(q.folder()), q.text());
             assertThat(result.relevant()).as(q.id() + " not relevant (top score " + result.topScore() + ")").isFalse();
         }
+    }
+
+    @Test
+    void aFollowUpFindsItsDocumentThroughTheEarlierQuestion() {
+        UUID hotel = orgs.get("org-c");
+
+        assertThat(retrieval.search(hotel, "What do they do?").relevant()).isFalse();
+        RetrievalResult followUp = retrieval.search(hotel, "What do they do?", List.of("What is Ash Hospitality?"));
+        assertThat(followUp.relevant()).isTrue();
+        assertThat(followUp.candidates().get(0).documentName()).isEqualTo("About_Ash_Hospitality.pdf");
+
+        RetrievalResult parking = retrieval.search(hotel, "Is it free?", List.of("Can I park my car at the hotel?"));
+        assertThat(parking.candidates().get(0).citation()).isEqualTo("Hotel_Services_and_Amenities.pdf — Page 2");
     }
 
     private static Path locateTestData() {

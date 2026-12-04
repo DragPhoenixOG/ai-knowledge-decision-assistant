@@ -11,13 +11,14 @@ import org.springframework.transaction.annotation.Transactional;
 
 /**
  * Safety net so no document stays PROCESSING forever: if the server stops mid-upload, the
- * document is marked FAILED once it is older than {@code app.knowledge-base.stale-processing-after}.
+ * document is marked FAILED once its processing started longer ago than
+ * {@code app.knowledge-base.stale-processing-after}. It can then be retried.
  */
 @Component
 public class StaleProcessingSweeper {
 
     private static final Logger log = LoggerFactory.getLogger(StaleProcessingSweeper.class);
-    static final String REASON = "Processing was interrupted (the server restarted). Delete the document and upload it again.";
+    static final String REASON = "Processing was interrupted (the server restarted). Retry to process it again.";
 
     private final DocumentRepository documents;
     private final Duration staleAfter;

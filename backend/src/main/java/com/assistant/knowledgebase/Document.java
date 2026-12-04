@@ -44,6 +44,10 @@ public class Document {
     @Column(name = "uploaded_at", nullable = false, updatable = false)
     private Instant uploadedAt;
 
+    /** When the current processing attempt began: the upload, or the latest retry. */
+    @Column(name = "processing_started_at", nullable = false)
+    private Instant processingStartedAt;
+
     protected Document() {
     }
 
@@ -53,6 +57,14 @@ public class Document {
         this.pageCount = pageCount;
         this.sizeBytes = sizeBytes;
         this.status = DocumentStatus.PROCESSING;
+        this.processingStartedAt = Instant.now();
+    }
+
+    /** Starts another processing attempt for a FAILED document. */
+    public void markRetrying() {
+        this.status = DocumentStatus.PROCESSING;
+        this.errorMessage = null;
+        this.processingStartedAt = Instant.now();
     }
 
     public void markReady() {

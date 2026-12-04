@@ -207,6 +207,7 @@ class MultiTenantIsolationIntegrationTest {
         assertThat(endpoints).extracting(Endpoint::toString).contains(
             "GET /api/dashboard/me", "GET /api/dashboard/documents", "POST /api/dashboard/documents",
             "GET /api/dashboard/documents/{id}", "DELETE /api/dashboard/documents/{id}",
+            "POST /api/dashboard/documents/{id}/retry",
             "GET /api/dashboard/assistant", "POST /api/dashboard/assistant/regenerate",
             "POST /api/dashboard/retrieval/preview", "GET /api/dashboard/usage");
 
@@ -225,12 +226,19 @@ class MultiTenantIsolationIntegrationTest {
             .andExpect(jsonPath("$.documents.length()").value(2))
             .andExpect(jsonPath("$.documents[*].id").value(Matchers.hasItem(ownDocument.toString())));
 
-        // Control: with org A's JWT every one of those endpoints works (deletion last).
+        // Control: with org A's JWT every one of those endpoints works (deletion last). Retrying a
+        // READY document is refused by the handler itself, which shows the request got through.
         for (Endpoint endpoint : endpoints.stream().sorted(Comparator.comparing(e -> e.method() == HttpMethod.DELETE)).toList()) {
-            int status = mvc.perform(endpoint.request(ownDocument)
+            MockHttpServletResponse response = mvc.perform(endpoint.request(ownDocument)
                     .header(HttpHeaders.AUTHORIZATION, "Bearer " + orgA.jwt()))
-                .andReturn().getResponse().getStatus();
-            assertThat(status).as(endpoint + " with the organization's JWT").isBetween(200, 299);
+                .andReturn().getResponse();
+            if (endpoint.pattern().endsWith("/retry")) {
+                assertThat(response.getStatus()).as(endpoint + " with the organization's JWT").isEqualTo(409);
+                assertThat(json.readTree(response.getContentAsString()).path("error").asText())
+                    .isEqualTo("DOCUMENT_NOT_FAILED");
+            } else {
+                assertThat(response.getStatus()).as(endpoint + " with the organization's JWT").isBetween(200, 299);
+            }
         }
 
         // The converse: a dashboard JWT is not an assistant token either.
@@ -274,6 +282,17 @@ class MultiTenantIsolationIntegrationTest {
             .andExpect(status().isNotFound())
             .andReturn().getResponse().getContentAsString();
         assertThat(deleteOther).isEqualTo(deleteMissing);
+
+        String retryOther = mvc.perform(post("/api/dashboard/documents/" + orgBDocument + "/retry")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + orgA.jwt()))
+            .andExpect(status().isNotFound())
+            .andExpect(jsonPath("$.error").value("DOCUMENT_NOT_FOUND"))
+            .andReturn().getResponse().getContentAsString();
+        String retryMissing = mvc.perform(post("/api/dashboard/documents/" + neverExisted + "/retry")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + orgA.jwt()))
+            .andExpect(status().isNotFound())
+            .andReturn().getResponse().getContentAsString();
+        assertThat(retryOther).isEqualTo(retryMissing);
 
         // Org B's document is untouched: row, chunks and stored file.
         dashboardGet(orgB, "/api/dashboard/documents/" + orgBDocument)

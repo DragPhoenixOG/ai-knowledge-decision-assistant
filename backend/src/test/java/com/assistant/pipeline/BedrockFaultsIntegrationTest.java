@@ -147,8 +147,8 @@ class BedrockFaultsIntegrationTest {
     void healthyBedrockAnswersWithTwoClaudeCallsAndOneTitanCall() throws Exception {
         ask().andExpect(status().isOk())
             .andExpect(jsonPath("$.outcome").value("ANSWERED"))
-            .andExpect(jsonPath("$.answer").value("Students must attend at least 75 percent of lectures. "
-                + "(Attendance_Policy.pdf — Page 1)"))
+            .andExpect(jsonPath("$.answer").value("Students must attend at least 75 percent of lectures. [1]"))
+            .andExpect(jsonPath("$.references[0].number").value(1))
             .andExpect(jsonPath("$.references[0].document").value("Attendance_Policy.pdf"))
             .andExpect(jsonPath("$.references[0].page").value(1));
 

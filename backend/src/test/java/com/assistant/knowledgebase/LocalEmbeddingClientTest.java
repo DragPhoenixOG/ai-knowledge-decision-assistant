@@ -53,7 +53,7 @@ class LocalEmbeddingClientTest {
 
     @Test
     void itHasItsOwnNotFoundThreshold() {
-        assertThat(new LocalEmbeddingClient(new StubModel(new float[] {1f})).defaultMinScore()).isEqualTo(0.40);
+        assertThat(new LocalEmbeddingClient(new StubModel(new float[] {1f})).defaultMinScore()).isEqualTo(0.35);
     }
 
     @Test

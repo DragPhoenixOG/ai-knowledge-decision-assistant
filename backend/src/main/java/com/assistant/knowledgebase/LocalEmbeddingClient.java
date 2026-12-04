@@ -44,13 +44,15 @@ public class LocalEmbeddingClient implements EmbeddingClient {
     }
 
     /**
-     * Calibrated on the test-data PDFs and questions: answerable questions scored 0.43 or more,
-     * questions the documents don't cover at most 0.41. BGE finds unrelated text more similar
-     * than Titan does, hence a higher threshold than the 0.20 used with Titan.
+     * BGE finds unrelated text more similar than Titan does, hence a higher threshold than the
+     * 0.20 used with Titan. On the test data, answerable questions score 0.43 or more and
+     * questions the documents don't cover up to about 0.41. The threshold sits below that
+     * overlap on purpose: a vaguely worded question still reaches the model, and the few
+     * uncovered questions above 0.35 are answered "not in the knowledge base" by the model.
      */
     @Override
     public double defaultMinScore() {
-        return 0.40;
+        return 0.35;
     }
 
     @Override

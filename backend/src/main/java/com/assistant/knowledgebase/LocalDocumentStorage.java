@@ -39,6 +39,11 @@ public class LocalDocumentStorage implements DocumentStorage {
         return Files.exists(pathFor(organizationId, documentId));
     }
 
+    @Override
+    public byte[] read(UUID organizationId, UUID documentId) throws IOException {
+        return Files.readAllBytes(pathFor(organizationId, documentId));
+    }
+
     private Path pathFor(UUID organizationId, UUID documentId) {
         return root.resolve(organizationId.toString()).resolve(documentId + ".pdf");
     }
