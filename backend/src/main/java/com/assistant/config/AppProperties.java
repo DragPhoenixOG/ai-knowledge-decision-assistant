@@ -50,7 +50,8 @@ public record AppProperties(
     public record Ask(int maxQuestionLength) {
     }
 
-    public record Retrieval(int topK, double vectorWeight, double keywordWeight, double minScore) {
+    /** @param minScore the "not in the knowledge base" threshold; null means the embedding model's default */
+    public record Retrieval(int topK, double vectorWeight, double keywordWeight, Double minScore) {
     }
 
     public record Chunking(int targetTokens, int minTokens, int maxTokens, double overlapRatio) {
