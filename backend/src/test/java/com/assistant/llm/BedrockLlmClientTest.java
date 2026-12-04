@@ -6,6 +6,10 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.assistant.config.AppProperties;
 import com.assistant.decision.DecisionResult;
 import com.assistant.decision.DecisionType;
@@ -18,6 +22,7 @@ import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.slf4j.LoggerFactory;
 import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.services.bedrockruntime.BedrockRuntimeClient;
 import software.amazon.awssdk.services.bedrockruntime.model.InvokeModelRequest;
@@ -108,6 +113,40 @@ class BedrockLlmClientTest {
             new DecompositionParser(json), props(""));
         assertThatThrownBy(() -> unconfigured.understand("Hello?", CHUNKS))
             .isInstanceOf(LlmException.class).hasMessageContaining("BEDROCK_LLM_MODEL_ID");
+    }
+
+    @Test
+    void debugLogShowsTheCombinedPromptAndTheReplyButNeverAThinkingBlock() {
+        Logger logger = (Logger) LoggerFactory.getLogger(BedrockLlmClient.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        Level previous = logger.getLevel();
+        logger.addAppender(appender);
+        logger.setLevel(Level.DEBUG);
+        try {
+            reply("""
+                {"content": [
+                   {"type": "thinking", "thinking": "PRIVATE REASONING THAT MUST NOT BE LOGGED"},
+                   {"type": "text", "text": "You are not eligible (Scholarship_Rules.pdf — Page 1)."}],
+                 "stop_reason": "end_turn"}""");
+            List<DecisionResult> decisions = List.of(new DecisionResult("merit_eligibility", DecisionType.BOOLEAN,
+                DecisionResult.Status.DECIDED, false, "Holds a sports scholarship", Map.of(), List.of(),
+                "merit_eligibility.not_eligible"));
+            client(false).generateAnswer("Am I eligible?", Decomposition.fallback("test"), decisions, CHUNKS);
+        } finally {
+            logger.detachAppender(appender);
+            logger.setLevel(previous);
+        }
+
+        List<String> debug = appender.list.stream().filter(e -> e.getLevel() == Level.DEBUG)
+            .map(ILoggingEvent::getFormattedMessage).toList();
+        assertThat(debug).anySatisfy(m -> assertThat(m).startsWith("LLM answer prompt")
+            .contains("<documents>", "source=\"Scholarship_Rules.pdf — Page 1\"")
+            .contains("<decision_results>", "\"value\" : false", "merit_eligibility.not_eligible"));
+        assertThat(debug).anySatisfy(m -> assertThat(m).startsWith("LLM answer reply")
+            .contains("You are not eligible"));
+        assertThat(appender.list).extracting(ILoggingEvent::getFormattedMessage)
+            .noneMatch(m -> m.contains("PRIVATE REASONING"));
     }
 
     // ---------------------------------------------------------------- helpers

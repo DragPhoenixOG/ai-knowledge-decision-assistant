@@ -335,4 +335,30 @@ acceptance check passes. Notes under each phase record how acceptance was verifi
     - all five Mermaid diagrams render with Mermaid 11 in headless Chromium, and the overview was checked visually;
     - every relative link and anchor in the Markdown files resolves, except `docs/demo-script.md`, which arrives in Phase 14;
     - every behaviour the README states was re-checked against the code (log formats, defaults, error codes, test names).
-- [ ] Phase 14 — Demo video script
+- [x] **Phase 14 — Demo video script**
+  - `docs/demo-script.md` is a timed outline of 13–14 minutes, in the assignment's four sections:
+    - product walkthrough (4 min): register, upload and manage PDFs (including a rejected non-PDF and a delete), the assistant link and embed code, the widget embedded in `demo-external-page.html` with the cited page shown in the PDF, the public page, usage;
+    - architecture (2.5 min): the component, sequence and data-model diagrams from `docs/architecture.md`;
+    - AI decision flow (4 min): question A7 (BOOLEAN + CHOICE + SCORE) traced through the retrieval log, the decomposition JSON, the `System 1: 3 decision(s) in … ms` line, the orchestrator and rule code, `qa_log`'s two columns in Neon's SQL Editor, the assembled answer prompt, the final answer and the `/api/ask` response; then A8 for a missing fact;
+    - multi-tenant isolation (2 min): B7 and A11 cross-questions ("not found"), A4 vs B3 (same words, different answers), token rotation breaking the old embed, and the isolation test run.
+
+    Every step names the screen, the action, what to point at and what to say. A preparation checklist and a "what if it goes wrong" table are included.
+  - The script never exposes chain-of-thought: it shows only the structured decomposition, the rule results and the answer.
+  - To make "how the results are combined into the final prompt" visible, `BedrockLlmClient` has opt-in DEBUG logging:
+    - `LOGGING_LEVEL_COM_ASSISTANT_LLM=DEBUG` logs each call's rendered user message and the model's text reply;
+    - thinking blocks are discarded before logging;
+    - it is off by default, because it logs visitors' questions.
+
+    A new `BedrockLlmClientTest` case checks that the answer prompt is logged with its `<documents>` and `<decision_results>` blocks and that a thinking block never is. Mutation check: logging the raw response fails it. Both ways of turning the level on (environment variable and `.env` property) were checked against the running app.
+  - `scripts/demo-data.mjs setup globex` (or `acme`) loads one organization, so Globex can be preloaded while Acme is created on camera.
+  - Rehearsed against `spring-boot:test-run` and the Vite dev server in headless Chromium:
+    - log in;
+    - Assistant page (labels: Public link, Copy link, Open, Chat widget, Inline (iframe), Copy code, Regenerate link);
+    - A7 on the public page ("How this was decided · 3 rule checks": Eligible, Financial, 80 / 100);
+    - Usage;
+    - B7 on Globex ("Not in the documents");
+    - the widget on the demo external page answering A5 with a "Scholarship_Rules.pdf — Page 2" chip.
+
+    Every label and log line the script names was checked against the app or the code.
+  - Full backend suite: 84 tests, all passing.
+  - To do on your side: rehearse against Neon + Bedrock (`setup`, then `ask A1 A4 A7 A8 A11 B3 B7`), then record.

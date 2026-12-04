@@ -23,7 +23,7 @@ Start the backend first (see the root [README](../README.md)), with real Bedrock
 node scripts/demo-data.mjs setup
 ```
 
-This registers both organizations, or logs in if they already exist. It then uploads their PDFs,
+This registers both organizations, or logs in if they already exist. `setup globex` or `setup acme` loads just one. It then uploads their PDFs,
 skipping any that are already READY and replacing any that FAILED. At the end it prints each
 organization's dashboard login and assistant URL, so it is safe to run again.
 

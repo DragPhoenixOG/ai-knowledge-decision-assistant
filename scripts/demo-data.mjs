@@ -2,6 +2,7 @@
 // Loads the test data into a running backend and asks the test questions.
 //
 //   node scripts/demo-data.mjs setup            # create both demo organizations, upload their PDFs
+//   node scripts/demo-data.mjs setup globex     # only this one (keys from test-questions.json)
 //   node scripts/demo-data.mjs ask              # ask every question in test-data/test-questions.json
 //   node scripts/demo-data.mjs ask A5 A7 B3     # ask only these
 //
@@ -76,8 +77,12 @@ async function signIn(org, { register }) {
 // ------------------------------------------------------------------ setup
 
 async function setup() {
+  const unknown = ids.filter((id) => !spec.organizations[id])
+  if (unknown.length) {
+    throw new Error(`Unknown organization ${unknown.join(', ')}; use ${Object.keys(spec.organizations).join(' or ')}`)
+  }
   console.log(`Loading test data into ${API}\n`)
-  for (const [key, org] of Object.entries(spec.organizations)) {
+  for (const [key, org] of Object.entries(spec.organizations).filter(([key]) => !ids.length || ids.includes(key))) {
     console.log(`${org.name} (${key}, test-data/${org.folder}/)`)
     const jwt = await signIn(org, { register: true })
     const existing = (await expectOk(call('GET', '/api/dashboard/documents', { token: jwt }), 'Listing documents')).documents
@@ -202,7 +207,7 @@ try {
   if (command === 'setup') await setup()
   else if (command === 'ask') await ask()
   else {
-    console.log('Usage: node scripts/demo-data.mjs setup | ask [IDs...] [--api URL] [--full]')
+    console.log('Usage: node scripts/demo-data.mjs setup [acme|globex] | ask [IDs...] [--api URL] [--full]')
     process.exitCode = 2
   }
 } catch (e) {

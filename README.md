@@ -159,7 +159,7 @@ cd backend
 ./mvnw test
 ```
 
-There are 83 tests. The integration tests need Postgres with pgvector (there's no in-memory
+There are 84 tests. The integration tests need Postgres with pgvector (there's no in-memory
 substitute for the `vector` type). They use `TEST_DATABASE_*` if set, otherwise `DATABASE_*`, and
 they clean up the rows they create.
 
@@ -501,6 +501,12 @@ The system prompt sets the contract:
 
 The response returns the decisions alongside the answer (`decisionsUsed`), so a client can show
 how the outcome was reached. The public page does this under "How this was decided".
+
+To see the exact prompts, start the backend with `LOGGING_LEVEL_COM_ASSISTANT_LLM=DEBUG` (or put
+`logging.level.com.assistant.llm=DEBUG` in `.env`). Each call then logs its rendered user message
+and the model's text reply. Any thinking block a model returns is discarded before logging, so no
+reasoning is ever logged or shown, only the structured output and the answer. It is off by
+default because it logs visitors' questions.
 
 ### Example: three decisions in one question
 
