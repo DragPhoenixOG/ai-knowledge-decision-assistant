@@ -57,7 +57,7 @@ import org.springframework.test.web.servlet.ResultActions;
 
 /**
  * The error-handling checklist from the assignment, one test per item, in the
- * spec's order (docs/error-handling.md is the same list with curl commands). Every error must
+ * assignment's order (docs/error-handling.md is the same list with curl commands). Every error must
  * be {"error": CODE, "message": text} and nothing else, with a sane HTTP status; "no relevant
  * knowledge" must be a normal 200 answer, not an error.
  *
