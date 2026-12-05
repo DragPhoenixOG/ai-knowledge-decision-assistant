@@ -1,5 +1,7 @@
 # Demo video script
 
+> The recorded video is in [`docs/video/`](video/README.md) (8:43, narrated, with chapters).
+
 This is a timed outline for a **13–14 minute** recording (the brief asks for 8–15). It covers
 the four sections the assignment requires, in order:
 
