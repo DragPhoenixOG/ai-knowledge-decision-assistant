@@ -135,6 +135,13 @@ app:
     # A document still PROCESSING after this long is marked FAILED (e.g. server restarted).
     stale-processing-after: 15m
 
+  # The links behind an answer's numbered citations. Each opens only the cited page, as a one-page
+  # PDF, through a link signed for that token, document and page that stops working after
+  # link-ttl (or when the assistant token is replaced). Off: references carry no link.
+  cited-pages:
+    enabled: ${CITED_PAGE_LINKS:true}
+    link-ttl: ${CITED_PAGE_LINK_TTL:24h}
+
   ask:
     max-question-length: 1000
     # Conversation memory: the widget and the assistant page send the chat so far with each
@@ -142,6 +149,11 @@ app:
     # ignored, and earlier answers are cut to this length. 0 turns turns memory off.
     max-history-turns: ${ASK_HISTORY_TURNS:3}
     max-history-answer-length: 2000
+    # Start the answer call at the same time as the decomposition call instead of after it.
+    # Most questions need no decision rule, and for those the answer is ready about one model
+    # call sooner. When the decomposition does ask for decisions, the early answer is cancelled
+    # and written again with the results, so those questions cost one extra, partly used call.
+    parallel-answer: ${ASK_PARALLEL_ANSWER:true}
 
   retrieval:
     # Chunks passed on to the LLM per question.

@@ -16,7 +16,7 @@ import org.jeasy.rules.core.RuleBuilder;
 import org.junit.jupiter.api.Test;
 
 /**
- * Phase 7 acceptance. The orchestrator is built from the three rule classes alone: there is
+ * The orchestrator is built from the three rule classes alone: there is
  * no LLM client, no Spring context and no network here, so nothing it does can be an LLM call.
  */
 class DecisionOrchestratorTest {

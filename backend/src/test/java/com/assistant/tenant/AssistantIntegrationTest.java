@@ -30,7 +30,7 @@ import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Phase 4 acceptance: assistant URL + embed code, token rotation (old token dead at once),
+ * Assistant URL + embed code, token rotation (old token dead at once),
  * the public token-checked endpoints, and the widget script being served. Rolled back.
  */
 @SpringBootTest(properties = {

@@ -54,6 +54,19 @@ final class Citations {
      * @param link the URL that opens a page, e.g. the PDF at {@code #page=N}
      */
     static Cited cite(String answer, List<RetrievedChunk> chunks, Function<Page, String> link) {
+        return cite(answer, chunks, link, true);
+    }
+
+    /**
+     * For an answer still being written: the same markers and numbers as {@link #cite} gives the
+     * finished answer, but only the pages cited so far, and no fallback list before the first one.
+     */
+    static Cited citeSoFar(String answer, List<RetrievedChunk> chunks, Function<Page, String> link) {
+        return cite(answer, chunks, link, false);
+    }
+
+    private static Cited cite(String answer, List<RetrievedChunk> chunks, Function<Page, String> link,
+                              boolean fallback) {
         List<Page> pages = distinctPages(chunks);
         List<Match> matches = new ArrayList<>();
         for (Page page : pages) {
@@ -63,11 +76,13 @@ final class Citations {
             }
         }
         if (matches.isEmpty()) {
-            List<Reference> fallback = new ArrayList<>();
-            for (Page page : pages.subList(0, Math.min(FALLBACK_REFERENCES, pages.size()))) {
-                fallback.add(reference(fallback.size() + 1, page, link));
+            List<Reference> best = new ArrayList<>();
+            if (fallback) {
+                for (Page page : pages.subList(0, Math.min(FALLBACK_REFERENCES, pages.size()))) {
+                    best.add(reference(best.size() + 1, page, link));
+                }
             }
-            return new Cited(answer, List.copyOf(fallback));
+            return new Cited(answer, List.copyOf(best));
         }
 
         matches.sort(Comparator.comparingInt(Match::start).thenComparing(Comparator.comparingInt(Match::end).reversed()));

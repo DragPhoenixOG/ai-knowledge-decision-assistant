@@ -1,8 +1,9 @@
 # Embeddable assistant widget
 
 `widget.js` is a dependency-free script that adds a floating chat button to any website. Visitors
-ask questions, and the widget shows answers from the organization's knowledge base with
-`Document.pdf — Page N` source chips.
+ask questions, and the widget shows answers from the organization's knowledge base as they are
+written, with numbered citations ([1]) and a list of the pages used. Each source opens its cited
+page.
 
 ## Embedding
 
@@ -34,9 +35,14 @@ snippet on your site.
 ## Design notes
 
 - Renders inside a Shadow DOM: the host page's CSS can't restyle it, and its CSS can't leak out.
-- Answers are inserted with `textContent`, never `innerHTML`, so model output can't inject markup.
+- Answers are built as DOM nodes from the text (paragraphs, lists, bold, citations), never with
+  `innerHTML`, so model output can't inject markup.
 - Calls only the public endpoints `GET /api/public/assistants/{token}` (organization name) and
-  `POST /api/ask`. No cookies are sent, and the backend allows these two routes from any origin.
+  `POST /api/ask/stream` (falling back to `POST /api/ask`), and sends the last few questions and
+  answers so follow-up questions make sense. No cookies are sent, and the backend allows these
+  routes from any origin.
+- Until the first words arrive, a "preparing" bubble shows typing dots, a status line and
+  placeholder lines. Animations stop when the visitor prefers reduced motion.
 - Keyboard accessible: Enter sends, Shift+Enter adds a new line, Escape closes the panel.
 
 ## Demo

@@ -6,11 +6,16 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.assistant.auth.AuthDtos.AuthResponse;
 import com.assistant.auth.AuthDtos.RegisterRequest;
 import com.assistant.auth.AuthService;
+import com.assistant.config.AppProperties;
+import com.assistant.config.CitedPageProperties;
+import com.assistant.knowledgebase.DocumentStorage;
+import com.assistant.knowledgebase.PublicDocumentLinks;
 import com.assistant.llm.LlmClient;
 import com.assistant.llm.ConversationTurn;
 import com.assistant.llm.QuestionType;
@@ -26,11 +31,16 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.text.PDFTextStripper;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -46,6 +56,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.ResultActions;
 
 /**
@@ -68,6 +79,9 @@ class AskPipelineIntegrationTest {
     }
 
     @Autowired private MockMvc mvc;
+    @Autowired private DocumentStorage storage;
+    @Autowired private AppProperties appProperties;
+    @Autowired private CitedPageProperties citedPages;
     @Autowired private ObjectMapper json;
     @Autowired private AuthService authService;
     @Autowired private AssistantService assistantService;
@@ -120,7 +134,8 @@ class AskPipelineIntegrationTest {
             .andExpect(jsonPath("$.references[0].page").value(2))
             .andExpect(jsonPath("$.references[0].url").value(Matchers.allOf(
                 Matchers.startsWith("http://localhost:8080/api/public/assistants/" + acmeToken + "/documents/"),
-                Matchers.endsWith("#page=2"))))
+                Matchers.containsString("/pages/2?expires="),
+                Matchers.containsString("&signature="))))
             .andExpect(jsonPath("$.decisionsUsed").isEmpty());
 
         assertThat(fakeLlm.understandCalls()).isEqualTo(1);
@@ -135,6 +150,36 @@ class AskPipelineIntegrationTest {
         assertThat(row.getAnswer()).contains("75 percent");
         assertThat(json.readTree(row.getReferencesJson()).get(0).path("page").asInt()).isEqualTo(2);
         assertUsage(1, 1, 0);
+    }
+
+    @Test
+    void theAnswerIsWrittenWhileTheQuestionIsStillBeingAnalysed() throws Exception {
+        fakeLlm.understandWaitsForAnswer();
+
+        ask(acmeToken, "What share of lectures must students attend?")
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.outcome").value("ANSWERED"))
+            .andExpect(jsonPath("$.answer").value(Matchers.containsString("75 percent")))
+            .andExpect(jsonPath("$.decisionsUsed").isEmpty());
+
+        assertThat(fakeLlm.answerStartedDuringUnderstand()).as("the answer call overlapped call #1").isTrue();
+        assertThat(fakeLlm.answerDecisions()).as("one answer call, without decisions").containsExactly(List.of());
+    }
+
+    @Test
+    void aFailedAnswerCallStartedEarlyIsAnLlmOutageForTheVisitor() throws Exception {
+        fakeLlm.setFailingAnswers(true);
+
+        ask(acmeToken, "What share of lectures must students attend?")
+            .andExpect(status().isServiceUnavailable())
+            .andExpect(jsonPath("$.error").value("LLM_UNAVAILABLE"));
+
+        assertThat(fakeLlm.understandCalls()).isEqualTo(1);
+        assertThat(qaLogs.findTop20ByOrganizationIdOrderByCreatedAtDesc(acmeId)).singleElement()
+            .satisfies(row -> {
+                assertThat(row.getOutcome()).isEqualTo(QaOutcome.FAILED);
+                assertThat(row.getDecompositionJson()).as("call #1 ran").isNotNull();
+            });
     }
 
     @Test
@@ -165,7 +210,13 @@ class AskPipelineIntegrationTest {
             .andExpect(jsonPath("$.decisionsUsed[2].value").value(66))
             .andReturn().getResponse().getContentAsString();
         assertThat(fakeLlm.understandCalls()).isEqualTo(1);
-        assertThat(fakeLlm.answerCalls()).isEqualTo(1);
+        // The answer started early without decisions is discarded: the visitor's answer is the
+        // one written with System 1's results.
+        List<String> requested = List.of("merit_eligibility", "policy_category", "scholarship_strength");
+        assertThat(fakeLlm.answerDecisions()).contains(requested)
+            .allSatisfy(names -> assertThat(names).isIn(List.of(), requested));
+        assertThat(json.readTree(body).path("answer").asText())
+            .contains("- merit_eligibility: false").contains("- scholarship_strength: 66");
 
         // The stored row: decomposition_json is the LLM's half, decisions_json the rule engine's.
         QaLog row = onlyQaLogRow();
@@ -217,7 +268,7 @@ class AskPipelineIntegrationTest {
 
     @Test
     void modelSayingNotFoundOrFailingGivesACleanResponse() throws Exception {
-        fakeLlm.answerNextWith(LlmClient.NOT_IN_KNOWLEDGE_BASE);
+        fakeLlm.answerWith(LlmClient.NOT_IN_KNOWLEDGE_BASE);
         ask(acmeToken, "What is the attendance policy for online courses?")
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.outcome").value("NOT_IN_KNOWLEDGE_BASE"))
@@ -340,26 +391,59 @@ class AskPipelineIntegrationTest {
     }
 
     @Test
-    void aReferenceLinkOpensTheCitedPdfForThatAssistantOnly() throws Exception {
+    void aReferenceLinkOpensOnlyTheCitedPageAndOnlyAsSigned() throws Exception {
         String body = ask(acmeToken, "What share of lectures must students attend?")
             .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
         String url = json.readTree(body).path("references").get(0).path("url").asText();
-        String path = url.substring("http://localhost:8080".length(), url.indexOf('#'));
+        String link = url.substring("http://localhost:8080".length());
+        UUID documentId = UUID.fromString(link.replaceAll(".*/documents/([^/]+)/pages/.*", "$1"));
 
-        byte[] pdf = mvc.perform(get(path))
+        // One page, the cited one: never the whole document.
+        byte[] pdf = mvc.perform(get(link))
             .andExpect(status().isOk())
             .andExpect(header().string(HttpHeaders.CONTENT_TYPE, "application/pdf"))
-            .andExpect(header().string(HttpHeaders.CONTENT_DISPOSITION, Matchers.startsWith("inline")))
+            .andExpect(header().string(HttpHeaders.CONTENT_DISPOSITION,
+                Matchers.allOf(Matchers.startsWith("inline"), Matchers.containsString("Attendance_Policy-page-2.pdf"))))
             .andReturn().getResponse().getContentAsByteArray();
-        assertThat(new String(pdf, 0, 5, StandardCharsets.ISO_8859_1)).isEqualTo("%PDF-");
+        byte[] original = storage.read(acmeId, documentId);
+        try (PDDocument served = Loader.loadPDF(pdf); PDDocument whole = Loader.loadPDF(original)) {
+            assertThat(whole.getNumberOfPages()).isGreaterThan(1);
+            assertThat(served.getNumberOfPages()).isEqualTo(1);
+            PDFTextStripper page2 = new PDFTextStripper();
+            page2.setStartPage(2);
+            page2.setEndPage(2);
+            assertThat(new PDFTextStripper().getText(served).strip()).isEqualTo(page2.getText(whole).strip());
+        }
 
-        // Another organization's token can't open it, and an unknown token is rejected.
+        // The signature covers the page, the document and the token: editing any of them is a 404,
+        // the same as for a document that doesn't exist. The token alone opens nothing.
         String globexToken = assistantService.getForOrganization(globex.organization().id()).token();
-        mvc.perform(get(path.replace(acmeToken, globexToken)))
-            .andExpect(status().isNotFound())
-            .andExpect(jsonPath("$.error").value("DOCUMENT_NOT_FOUND"));
-        mvc.perform(get(path.replace(acmeToken, "ast_unknown")))
-            .andExpect(status().isUnauthorized());
+        for (String edited : List.of(
+                link.replace("/pages/2?", "/pages/1?"),
+                link.replace(acmeToken, globexToken),
+                link.replace(documentId.toString(), UUID.randomUUID().toString()),
+                link.replaceAll("signature=[^&]+", "signature=forged"),
+                link.substring(0, link.indexOf('?')))) {
+            mvc.perform(get(edited))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error").value("DOCUMENT_NOT_FOUND"));
+        }
+        // The old whole-document address no longer exists.
+        mvc.perform(get(link.substring(0, link.indexOf("/pages/")))).andExpect(status().isNotFound());
+
+        // A link stops working when it expires...
+        PublicDocumentLinks lastWeek = new PublicDocumentLinks(appProperties, citedPages,
+            Clock.offset(Clock.systemUTC(), Duration.ofDays(-7)));
+        String expired = lastWeek.pageUrl(acmeToken, documentId, 2).substring("http://localhost:8080".length());
+        mvc.perform(get(expired))
+            .andExpect(status().isGone())
+            .andExpect(jsonPath("$.error").value("LINK_EXPIRED"));
+
+        // ...and when the assistant's token is replaced.
+        assistantService.regenerate(acmeId);
+        mvc.perform(get(link))
+            .andExpect(status().isUnauthorized())
+            .andExpect(jsonPath("$.error").value("INVALID_ASSISTANT_TOKEN"));
     }
 
     private void assertUsage(long asked, long answered, long unable) {
@@ -384,6 +468,139 @@ class AskPipelineIntegrationTest {
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + org.accessToken()))
             .andExpect(status().isCreated())
             .andExpect(jsonPath("$.status").value("READY"));
+    }
+
+    // ---------------------------------------------------------------- streaming: POST /api/ask/stream
+
+    @Test
+    void aStreamedAnswerArrivesWhileItIsWrittenAndEndsWithTheSameResponseAsAsk() throws Exception {
+        fakeLlm.streamSlowly(Duration.ofMillis(60));
+
+        List<Event> events = askStream(acmeToken, "What share of lectures must students attend?");
+
+        Event done = events.get(events.size() - 1);
+        assertThat(done.name()).isEqualTo("done");
+        assertThat(done.data().path("outcome").asText()).isEqualTo("ANSWERED");
+        String finalAnswer = done.data().path("answer").asText();
+        assertThat(finalAnswer).contains("75 percent").endsWith(" [1]").doesNotContain(".pdf");
+        assertThat(done.data().path("references").get(0).path("url").asText()).contains("/pages/2?expires=");
+
+        List<JsonNode> updates = events.stream().filter(e -> e.name().equals("answer")).map(Event::data).toList();
+        assertThat(updates).as("the answer arrived in several updates").hasSizeGreaterThan(3);
+        assertThat(updates).allSatisfy(update -> {
+            String text = update.path("text").asText();
+            assertThat(finalAnswer).as("each update is the answer so far").startsWith(text);
+            assertThat(text).doesNotContain(".pdf", "(Attendance");
+        });
+        assertThat(updates.get(0).path("references")).as("nothing cited yet").isEmpty();
+        assertThat(updates).anySatisfy(update -> {
+            assertThat(update.path("text").asText()).endsWith(" [1]");
+            assertThat(update.path("references").get(0).path("number").asInt()).isEqualTo(1);
+            assertThat(update.path("references").get(0).path("title").asText()).isEqualTo("Attendance Policy");
+        });
+
+        // Audited exactly like POST /api/ask.
+        assertThat(qaLogs.findTop20ByOrganizationIdOrderByCreatedAtDesc(acmeId)).singleElement().satisfies(row -> {
+            assertThat(row.getOutcome()).isEqualTo(QaOutcome.ANSWERED);
+            assertThat(row.getAnswer()).isEqualTo(finalAnswer);
+        });
+        assertUsage(1, 1, 0);
+    }
+
+    @Test
+    void aDecisionQuestionStreamsOnlyTheAnswerWrittenWithTheDecisions() throws Exception {
+        upload(acme, "Scholarship_Rules.pdf", List.of(
+            "Scholarship Rules. This document describes the scholarships funded by Acme University.",
+            "Merit Scholarship. Students in year 2 or above with a GPA of 7.5 or higher on the 10-point scale "
+                + "are eligible for the Merit Scholarship. The Merit Scholarship cannot be combined with any other "
+                + "university-funded scholarship, including the Sports Scholarship."));
+        fakeLlm.streamSlowly(Duration.ofMillis(20));
+
+        List<Event> events = askStream(acmeToken, "I'm a 3rd year student with a GPA of 8.2 and I already have a "
+            + "sports scholarship. Am I eligible for the merit scholarship, and what are my chances?");
+
+        JsonNode done = events.get(events.size() - 1).data();
+        assertThat(done.path("decisionsUsed")).hasSize(3);
+        String finalAnswer = done.path("answer").asText();
+        assertThat(finalAnswer).startsWith(FakeLlmClient.DECISIONS_ANSWER_PREFIX);
+        // The early answer, written without the decisions, never shows: every update is a prefix of this one.
+        assertThat(events).filteredOn(e -> e.name().equals("answer")).isNotEmpty()
+            .allSatisfy(e -> assertThat(finalAnswer).startsWith(e.data().path("text").asText()));
+    }
+
+    @Test
+    void whenTheDocumentsDontHaveTheAnswerNoTextIsStreamedOnlyTheNotFoundMessage() throws Exception {
+        List<Event> nothingRelevant = askStream(acmeToken, "How many days of annual leave does an employee receive?");
+        assertThat(nothingRelevant).extracting(Event::name).containsExactly("done");
+        assertThat(nothingRelevant.get(0).data().path("outcome").asText()).isEqualTo("NOT_IN_KNOWLEDGE_BASE");
+
+        fakeLlm.answerWith(LlmClient.NOT_IN_KNOWLEDGE_BASE);
+        List<Event> modelSaysNo = askStream(acmeToken, "What share of lectures must students attend?");
+        assertThat(modelSaysNo).as("the model's marker is never shown").extracting(Event::name).containsExactly("done");
+        assertThat(modelSaysNo.get(0).data().path("outcome").asText()).isEqualTo("NOT_IN_KNOWLEDGE_BASE");
+        assertThat(modelSaysNo.get(0).data().path("answer").asText()).contains("couldn't find the answer");
+    }
+
+    @Test
+    void problemsFoundBeforeTheAnswerStartsAreOrdinaryJsonErrors() throws Exception {
+        streamRequest("not-a-real-token", "When does the library open?")
+            .andExpect(status().isUnauthorized())
+            .andExpect(jsonPath("$.error").value("INVALID_ASSISTANT_TOKEN"));
+        streamRequest(acmeToken, "   ")
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.error").value("EMPTY_QUESTION"));
+        assertUsage(0, 0, 0);
+    }
+
+    @Test
+    void anLlmOutageWhileStreamingEndsWithAnErrorEventAndIsAudited() throws Exception {
+        fakeLlm.setFailing(true);
+
+        List<Event> events = askStream(acmeToken, "What share of lectures must students attend?");
+
+        assertThat(events).extracting(Event::name).containsExactly("error");
+        assertThat(events.get(0).data().path("error").asText()).isEqualTo("LLM_UNAVAILABLE");
+        assertThat(events.get(0).data().path("message").asText())
+            .isEqualTo("The assistant is temporarily unavailable. Please try again in a moment.");
+        assertThat(qaLogs.findTop20ByOrganizationIdOrderByCreatedAtDesc(acmeId)).singleElement()
+            .satisfies(row -> assertThat(row.getOutcome()).isEqualTo(QaOutcome.FAILED));
+    }
+
+    /** One server-sent event: its name and JSON data. */
+    private record Event(String name, JsonNode data) {
+    }
+
+    private ResultActions streamRequest(String token, String question) throws Exception {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("assistantToken", token);
+        body.put("question", question);
+        return mvc.perform(post("/api/ask/stream").contentType(MediaType.APPLICATION_JSON)
+            .accept(MediaType.TEXT_EVENT_STREAM, MediaType.APPLICATION_JSON)
+            .content(json.writeValueAsString(body)));
+    }
+
+    /** Asks through the stream and returns its events once it has ended. */
+    private List<Event> askStream(String token, String question) throws Exception {
+        MvcResult result = streamRequest(token, question).andExpect(request().asyncStarted()).andReturn();
+        result.getAsyncResult(20_000);
+        assertThat(result.getResponse().getStatus()).isEqualTo(200);
+        assertThat(result.getResponse().getContentType()).startsWith(MediaType.TEXT_EVENT_STREAM_VALUE);
+        List<Event> events = new ArrayList<>();
+        for (String block : result.getResponse().getContentAsString(StandardCharsets.UTF_8).split("\n\n")) {
+            String name = null;
+            StringBuilder data = new StringBuilder();
+            for (String line : block.split("\n")) {
+                if (line.startsWith("event:")) {
+                    name = line.substring("event:".length()).strip();
+                } else if (line.startsWith("data:")) {
+                    data.append(line.substring("data:".length()));
+                }
+            }
+            if (name != null) {
+                events.add(new Event(name, json.readTree(data.toString())));
+            }
+        }
+        return events;
     }
 
     private ResultActions ask(String token, String question) throws Exception {

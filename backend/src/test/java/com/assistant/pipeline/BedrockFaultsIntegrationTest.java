@@ -51,7 +51,7 @@ import org.springframework.test.web.servlet.ResultActions;
 import software.amazon.awssdk.services.bedrockruntime.BedrockRuntimeClient;
 
 /**
- * Phase 10: Bedrock failures, through the real code path. The production Titan and Claude
+ * Bedrock failures, through the real code path. The production Titan and Claude
  * clients and the real AWS SDK client (same retry strategy and timeouts as production, built by
  * {@link BedrockConfig#configure}) talk to {@link BedrockStub}, a local HTTP server that plays
  * Bedrock and injects faults. So the retry counts and timeouts checked here are the SDK's real
@@ -60,8 +60,13 @@ import software.amazon.awssdk.services.bedrockruntime.BedrockRuntimeClient;
  * <p>The rule under test: a transient fault (throttling, 5xx, a slow attempt) is retried once
  * with backoff; after that, or straight away for a permanent one (access denied), the visitor
  * gets {@code 503 LLM_UNAVAILABLE} with a generic message, and nothing from AWS reaches them.
+ *
+ * <p>The two LLM calls run one after the other here ({@code app.ask.parallel-answer=false}): the
+ * stub plays its faults in order and the tests count requests call by call, which concurrent
+ * calls would make nondeterministic. The client's retry policy is the same either way.
  */
 @SpringBootTest(properties = {
+    "app.ask.parallel-answer=false",
     "app.bedrock.llm-model-id=test-claude",
     "app.bedrock.attempt-timeout=1s",
     "app.bedrock.call-timeout=10s",

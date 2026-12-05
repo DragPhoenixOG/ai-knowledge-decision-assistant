@@ -9,17 +9,27 @@ type Block = { kind: 'p'; lines: string[] } | { kind: 'ul' | 'ol'; items: string
  * An answer's light formatting: paragraphs, "- " and "1. " lists, **bold**, and citation
  * markers such as [1] that link to the cited page. The model's text is never treated as HTML:
  * it is split into React elements, so markup in it shows as plain text.
+ *
+ * While `streaming`, the text is still being written: a caret marks where it is growing, and a
+ * "**" that hasn't been closed yet already shows as bold.
  */
-export function AnswerText({ text, references }: { text: string; references: Reference[] }) {
+export function AnswerText({ text, references, streaming = false }: {
+  text: string
+  references: Reference[]
+  streaming?: boolean
+}) {
   const byNumber = new Map(references.filter((r) => r.number > 0).map((r) => [r.number, r]))
+  const blocks = parseBlocks(text)
+  const caret = (i: number, j: number, count: number) =>
+    streaming && i === blocks.length - 1 && j === count - 1 ? <Caret /> : null
   return (
     <div className="space-y-2 leading-relaxed">
-      {parseBlocks(text).map((block, i) => {
+      {blocks.map((block, i) => {
         if (block.kind === 'p') {
           return (
             <p key={i}>
               {block.lines.map((line, j) => (
-                <span key={j}>{j > 0 && <br />}{inline(line, byNumber)}</span>
+                <span key={j}>{j > 0 && <br />}{inline(line, byNumber, streaming)}{caret(i, j, block.lines.length)}</span>
               ))}
             </p>
           )
@@ -27,12 +37,20 @@ export function AnswerText({ text, references }: { text: string; references: Ref
         const List = block.kind
         return (
           <List key={i} className={cx('space-y-1 pl-5', block.kind === 'ul' ? 'list-disc' : 'list-decimal')}>
-            {block.items.map((item, j) => <li key={j} className="pl-0.5">{inline(item, byNumber)}</li>)}
+            {block.items.map((item, j) => (
+              <li key={j} className="pl-0.5">{inline(item, byNumber, streaming)}{caret(i, j, block.items.length)}</li>
+            ))}
           </List>
         )
       })}
+      {streaming && blocks.length === 0 && <Caret />}
     </div>
   )
+}
+
+/** Where the answer is being written. */
+function Caret() {
+  return <span aria-hidden="true" className="ml-0.5 inline-block h-3.5 w-1.5 translate-y-0.5 animate-pulse rounded-sm bg-indigo-500" />
 }
 
 /** The numbered sources under an answer; each opens the PDF at the cited page. */
@@ -99,7 +117,7 @@ export function parseBlocks(text: string): Block[] {
   return blocks
 }
 
-function inline(text: string, references: Map<number, Reference>): ReactNode[] {
+function inline(text: string, references: Map<number, Reference>, streaming = false): ReactNode[] {
   const out: ReactNode[] = []
   const token = /\*\*(.+?)\*\*|\[(\d+)\]/g
   let last = 0
@@ -120,7 +138,15 @@ function inline(text: string, references: Map<number, Reference>): ReactNode[] {
     }
     last = token.lastIndex
   }
-  if (last < text.length) out.push(text.slice(last))
+  const rest = text.slice(last)
+  const openBold = streaming ? rest.indexOf('**') : -1
+  if (openBold >= 0) {
+    // Bold that is still being written: show it as bold now rather than as "**".
+    if (openBold > 0) out.push(rest.slice(0, openBold))
+    out.push(<strong key="open" className="font-semibold text-slate-900">{rest.slice(openBold + 2)}</strong>)
+  } else if (rest) {
+    out.push(rest)
+  }
   return out
 }
 

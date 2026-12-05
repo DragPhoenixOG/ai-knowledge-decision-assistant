@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Phase 10 manual check: hits each error case in docs/error-handling.md against a running
+# Manual check: hits each error case in docs/error-handling.md against a running
 # backend and checks the HTTP status, the error code and the {"error","message"} shape.
 #
 #   scripts/error-checklist.sh [base-url]                 # default http://localhost:8080

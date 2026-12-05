@@ -1,5 +1,5 @@
 import type {
-  Account, AskResponse, ConversationTurn, AssistantView, AuthResponse, DocumentList, DocumentView, PublicAssistantInfo, Usage,
+  AnswerSoFar, Account, AskResponse, ConversationTurn, AssistantView, AuthResponse, DocumentList, DocumentView, PublicAssistantInfo, Usage,
 } from './types'
 
 export const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:8080').replace(/\/+$/, '')
@@ -116,6 +116,100 @@ export const api = {
     request<PublicAssistantInfo>(`/api/public/assistants/${encodeURIComponent(token)}`, { signal }),
   ask: (assistantToken: string, question: string, history: ConversationTurn[] = []) =>
     request<AskResponse>('/api/ask', { method: 'POST', body: { assistantToken, question, history } }),
+  askStream,
+}
+
+const STREAM_INTERRUPTED = new ApiError(0, 'STREAM_INTERRUPTED',
+  'The connection was lost before the answer was finished. Please try again.')
+
+/**
+ * Asks through POST /api/ask/stream, which sends the answer as server-sent events while it is
+ * being written: `answer` events (the whole answer so far, passed to onAnswer), then `done` with
+ * the same response /api/ask returns, or `error` with the same code and message. Problems found
+ * before the answer starts (bad token, empty question) come back as ordinary JSON errors.
+ * Falls back to /api/ask on a server without the stream endpoint.
+ */
+async function askStream(assistantToken: string, question: string, history: ConversationTurn[],
+  onAnswer: (answer: AnswerSoFar) => void, signal?: AbortSignal): Promise<AskResponse> {
+  let response: Response
+  try {
+    response = await fetch(`${API_BASE_URL}/api/ask/stream`, {
+      method: 'POST',
+      headers: { Accept: 'text/event-stream, application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ assistantToken, question, history }),
+      signal,
+    })
+  } catch (e) {
+    if (e instanceof DOMException && e.name === 'AbortError') throw e
+    throw NETWORK_ERROR
+  }
+  if (!response.ok) {
+    const error = toApiError(response.status, parseJson(await response.text()))
+    if (response.status === 404 && error.code === 'NOT_FOUND') return api.ask(assistantToken, question, history)
+    throw error
+  }
+
+  let result = null as AskResponse | null
+  const events = new EventParser((name, data) => {
+    if (name === 'answer') onAnswer(data as AnswerSoFar)
+    else if (name === 'done') result = data as AskResponse
+    else if (name === 'error') throw toApiError(503, data)
+  })
+  if (!response.body) {
+    events.push(await response.text())
+  } else {
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    try {
+      for (;;) {
+        const { value, done } = await reader.read()
+        if (done) break
+        events.push(decoder.decode(value, { stream: true }))
+        if (result) break
+      }
+    } catch (e) {
+      if (e instanceof ApiError) throw e
+      if (e instanceof DOMException && e.name === 'AbortError') throw e
+      throw STREAM_INTERRUPTED
+    } finally {
+      reader.releaseLock()
+    }
+  }
+  events.push('\n\n')
+  if (!result) throw STREAM_INTERRUPTED
+  return result
+}
+
+/** Splits server-sent event text, which may arrive in arbitrary pieces, into named JSON events. */
+class EventParser {
+  private buffer = ''
+  private readonly onEvent: (name: string, data: unknown) => void
+
+  constructor(onEvent: (name: string, data: unknown) => void) {
+    this.onEvent = onEvent
+  }
+
+  push(text: string) {
+    // CRLF from some proxies; a lone \r at the end waits for its \n in the next piece.
+    this.buffer = (this.buffer + text).replace(/\r\n/g, '\n')
+    let end = this.buffer.indexOf('\n\n')
+    while (end >= 0) {
+      const block = this.buffer.slice(0, end)
+      this.buffer = this.buffer.slice(end + 2)
+      this.dispatch(block)
+      end = this.buffer.indexOf('\n\n')
+    }
+  }
+
+  private dispatch(block: string) {
+    let name = 'message'
+    const data: string[] = []
+    for (const line of block.split('\n')) {
+      if (line.startsWith('event:')) name = line.slice(6).trim()
+      else if (line.startsWith('data:')) data.push(line.slice(line.startsWith('data: ') ? 6 : 5))
+    }
+    if (data.length > 0) this.onEvent(name, parseJson(data.join('\n')))
+  }
 }
 
 /**

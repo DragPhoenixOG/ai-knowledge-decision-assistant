@@ -37,7 +37,7 @@ import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Phase 2 acceptance: two organizations register and log in, and each JWT only ever sees
+ * Two organizations register and log in, and each JWT only ever sees
  * its own organization's data. Runs through the real security filter chain; every test is
  * rolled back.
  */

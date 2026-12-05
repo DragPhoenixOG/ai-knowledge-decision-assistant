@@ -42,6 +42,22 @@ public class GlobalExceptionHandler {
         this.props = props;
     }
 
+    /**
+     * The error body an exception gets, logged the same way, for a response that can no longer
+     * change its status: a stream that has already started (see {@code AskController#askStream}).
+     */
+    public ApiError errorBody(Exception e) {
+        ResponseEntity<ApiError> response = switch (e) {
+            case ApiException api -> handleApi(api);
+            case LlmException llm -> handleLlm(llm);
+            case EmbeddingException embedding -> handleEmbedding(embedding);
+            case CannotCreateTransactionException database -> handleDatabaseUnavailable(database);
+            case DataAccessResourceFailureException database -> handleDatabaseUnavailable(database);
+            default -> handleUnexpected(e);
+        };
+        return response.getBody();
+    }
+
     @ExceptionHandler(ApiException.class)
     ResponseEntity<ApiError> handleApi(ApiException e) {
         return ResponseEntity.status(e.getStatus()).body(new ApiError(e.getCode(), e.getMessage()));

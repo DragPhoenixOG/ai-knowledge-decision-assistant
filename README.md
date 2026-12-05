@@ -17,11 +17,11 @@ their results back to the LLM to explain.
 | Document | What it covers |
 |---|---|
 | [`docs/architecture.md`](docs/architecture.md) | Component, sequence and data-model diagrams |
+| [`docs/architect.md`](docs/architect.md) | Low-level design: every class, table, constant, prompt, wire format and known limitation |
 | [`docs/isolation-tests.md`](docs/isolation-tests.md) | Multi-tenant isolation tests and their results |
 | [`docs/error-handling.md`](docs/error-handling.md) | Every error code, how to trigger it, which test covers it |
 | [`docs/demo-script.md`](docs/demo-script.md) | Timed outline for the demo video |
-| [`test-data/`](test-data/README.md) | Two demo organizations, their PDFs, 19 test questions |
-| [`PROGRESS.md`](PROGRESS.md) | What each build phase delivered and how it was verified |
+| [`test-data/`](test-data/README.md) | Three fictional organizations and their PDFs, two demo logins, 19 test questions |
 
 ---
 
@@ -77,6 +77,8 @@ only its `VITE_*` entries. **`.env` holds live credentials and is gitignored. Ne
 | `API_BASE_URL`, `VITE_API_BASE_URL` | no | The backend's public URL for embed snippets and the frontend (default `http://localhost:8080`) |
 | `RETRIEVAL_TOP_K`, `RETRIEVAL_MIN_SCORE` | no | Chunks per question (5) and the "no answer" threshold (0.20 with Bedrock embeddings, 0.35 with local ones); see [Retrieval](#retrieval) |
 | `ASK_HISTORY_TURNS` | no | Earlier questions and answers used to read a follow-up question (3; 0 turns memory off). See [Conversation memory](#conversation-memory) |
+| `ASK_PARALLEL_ANSWER` | no | Start the answer call together with LLM call #1 (`true`, default) or after it (`false`). See [Response time](#response-time) |
+| `CITED_PAGE_LINKS`, `CITED_PAGE_LINK_TTL` | no | Whether a reference links to its cited page (`true`) and how long a link works (`24h`). See [Document access](#document-access) |
 | `BEDROCK_LLM_EFFORT`, `BEDROCK_LLM_STRUCTURED_OUTPUT` | no | Optional reasoning effort; structured outputs for LLM call #1 (on by default) |
 | `BEDROCK_ATTEMPT_TIMEOUT`, `BEDROCK_CALL_TIMEOUT` | no | Per attempt (60 s) and per call including the retry (130 s) |
 | `STORAGE_ROOT` | no | Where uploaded PDFs are stored (default `backend/storage`) |
@@ -228,7 +230,8 @@ flowchart LR
 ```
 
 [`docs/architecture.md`](docs/architecture.md) has the full component diagram, sequence diagrams
-for asking and uploading, and the data model.
+for asking and uploading, and the data model. [`docs/architect.md`](docs/architect.md) goes down to
+classes, methods and constants.
 
 ### Components
 
@@ -240,7 +243,7 @@ for asking and uploading, and the data model.
 | `/dashboard/knowledge-base` | yes | Upload PDFs by drag-and-drop or file picker (several at once, with progress and a processing state). The list shows status, pages, size, upload time and failure reasons. Delete with confirmation. A "3/10 documents" indicator shows the limit |
 | `/dashboard/assistant` | yes | The public link (copy and open), the `<script>` and `<iframe>` embed snippets, and token regeneration |
 | `/dashboard/usage` | yes | Totals and answer rate, a 14-day chart, and the latest 20 questions with outcome, sources and answer |
-| `/assistant/{token}` | no | The public chat page. Answers show source chips ("Scholarship_Rules.pdf — Page 2"), a neutral "not in the documents" style, and a collapsible "How this was decided" list of rule results |
+| `/assistant/{token}` | no | The public chat page. Answers appear as they are written, with numbered citations ([1]) and a Sources list ("Scholarship Rules · p. 2") whose links open the cited page, a neutral "not in the documents" style, and a collapsible "How this was decided" list of rule results |
 
 **Embed widget** (`embed-widget/widget.js`, served by the backend at `/widget.js`):
 
@@ -259,7 +262,7 @@ for asking and uploading, and the data model.
 | `knowledgebase/` | PDF validation and extraction, chunking, embeddings, hybrid retrieval, file storage |
 | `llm/` | `LlmClient` and `BedrockLlmClient`: the only code that calls Claude. Prompt templates |
 | `decision/` | **System 1**: decision catalog, typed facts, Easy Rules rules, parallel orchestrator |
-| `pipeline/` | `/api/ask`: runs the stages, combines their output, builds references, writes the audit trail |
+| `pipeline/` | `/api/ask` and `/api/ask/stream`: runs the stages, combines their output, builds references, streams the answer, writes the audit trail |
 | `common/` | One JSON error shape for every failure |
 
 **Data:**
@@ -290,6 +293,8 @@ for asking and uploading, and the data model.
  6  Combination                     excerpts ("Doc.pdf — Page N") + decision results (JSON)
         │                           in separate blocks of the answer prompt
  7  LLM call #2: answer             Claude → cited plain-text answer, or NOT_IN_KNOWLEDGE_BASE
+        │                           (started alongside step 4; redone if step 5 had decisions;
+        │                           streamed to the visitor as it is written: /api/ask/stream)
  8  References                      the retrieved pages the answer actually cites
  9  Audit + respond                 qa_log (decomposition_json | decisions_json | answer) +
         │                           usage_events
@@ -397,6 +402,10 @@ for a JSON schema through `response_format`; a model that rejects it is asked ag
 and the reply is parsed defensively. Answer quality depends on the model chosen: the prompts were
 written for Claude.
 
+Only `bedrock-openai` streams the answer (`"stream": true`, see [Streaming the answer](#streaming-the-answer)).
+`BedrockLlmClient` uses `InvokeModel`, which returns the whole answer at once, so with it a streamed
+answer arrives in one piece when it is finished.
+
 ### Retrieval
 
 Retrieval is a **hybrid search** over the asking organization's `READY` chunks only, done in one
@@ -467,17 +476,15 @@ the question itself is written to `qa_log`. **New chat** starts over.
    Only those become `references`, so a page the model invents is never shown as a source.
 5. Each matched citation is replaced in the answer by a numbered marker, `[1]`, `[2]`, in order
    of first mention. Each reference carries its `number`, a readable `title`
-   ("Booking and Cancellation Policy") and a `url` that opens the PDF at the page
-   (`…/documents/{id}#page=2`). The widget and the assistant page show the markers as small
-   links and list the sources below the answer.
+   ("Booking and Cancellation Policy") and a `url` that opens the cited page
+   (`…/documents/{id}/pages/2?expires=…&signature=…`, see [Document access](#document-access)).
+   The widget and the assistant page show the markers as small links and list the sources
+   below the answer.
 
 Answers use light formatting: short paragraphs, `- ` bullets, and `**bold**` for key amounts,
 times and outcomes. The clients render only that subset, building elements from the text; they
 never insert the answer as HTML.
 
-The PDF link is public, through the assistant token (`GET /api/public/assistants/{token}/documents/{id}`).
-Anyone with the token, which is in the embed snippet, can read the organization's `READY`
-documents. The answers already quote them to the same visitors; rotating the token retires the links.
 
 `TestDataIntegrationTest` checks this with the real test PDFs. One distinctive phrase per page
 (18 pages) must be found in a chunk on exactly that page.
@@ -497,6 +504,70 @@ documents. The answers already quote them to the same visitors; rotating the tok
 
 So an answered question makes two LLM calls. A question with nothing relevant makes none. No
 decision is ever computed by a model.
+
+### Response time
+
+Retrieval takes tens of milliseconds. Nearly all of a question's time is spent in the two LLM
+calls, so they overlap where that is safe:
+
+- The answer call depends on call #1 only through the decision results. Most questions need no
+  decision, so the answer call starts **at the same time as call #1**, with no decisions.
+- If call #1 asks for no decision, that answer is used. Its prompt is exactly what it would have
+  been had it waited for call #1.
+- If call #1 does ask for decisions, the early answer is cancelled, System 1 runs, and the answer
+  is written again with the results. A model never explains a decision it hasn't been given.
+
+So a question costs about the longer of the two calls instead of both added together. With a
+stand-in model taking 2 s to analyse and 3 s to answer, a question took **3.1 s instead of 5.1 s**.
+Decision questions take as long as before, and pay for one extra, partly generated, call.
+`ASK_PARALLEL_ANSWER=false` turns this off, for example when a low request quota makes two
+concurrent calls get throttled.
+
+Every question logs where its time went:
+
+```
+Ask for organization …: ANSWERED in 3124 ms (0 earlier turn(s), 0 decision(s), 1 reference(s);
+  retrieval 24 ms, analysis 2100 ms, answer +977 ms (started in parallel))
+```
+
+Each LLM call's line shows its tokens. With the OpenAI-compatible provider it also shows
+`reasoning_tokens` when the model reports hidden thinking, which is usually the biggest single
+cause of a slow answer. In that case pick a model that doesn't think, or thinks less.
+
+If a model rejects the decomposition's JSON schema, it is asked again without one, and from then
+on it is sent no schema, so later questions don't wait for the rejected request.
+
+### Streaming the answer
+
+The assistant page and the widget ask through `POST /api/ask/stream`, which sends the answer while
+the model is still writing it, as server-sent events. The request body is the same as `/api/ask`'s.
+
+| Event | Data | Sent |
+|---|---|---|
+| `answer` | `{"text","references"}`: the whole answer so far, citations already numbered | repeatedly, at most every 40 ms |
+| `done` | the same response as `/api/ask` | once, at the end; it replaces the streamed text |
+| `error` | the same error body as `/api/ask` (`LLM_UNAVAILABLE`, …) | instead of `done` |
+
+Each `answer` event carries the whole text so far rather than the new words, so a missed or merged
+event can't garble the answer. What streams is always the answer that will be used:
+
+- **Only the answer that will be used is shown.** The early answer (above) stays hidden until
+  call #1 asks for no decision. If decisions are needed, it is thrown away unseen and the answer
+  rewritten with the decision results streams instead.
+- **The "not in the knowledge base" reply never shows half-written.** Nothing is streamed while
+  the text could still be `NOT_IN_KNOWLEDGE_BASE`, and the standard message arrives with `done`.
+- **Citations appear whole.** A label is held back from its "(" until it closes, then shown as a
+  numbered marker such as [1]. A leading `<think>` block is hidden.
+
+With a stand-in model that analyses in 1.5 s and writes a 7 s answer, the first words appeared
+after **1.6 s** (when call #1 finished) instead of the whole answer after 7.3 s.
+
+Problems found before the answer starts (an unknown token, an empty or too long question) are
+ordinary JSON errors with the same status codes as `/api/ask`. A model call that fails after text
+has been shown isn't retried, because the visitor would see the text twice. Before any text, the
+usual single retry applies. A visitor who closes the page doesn't stop the LLM call: the answer
+is finished and audited as usual. Both clients fall back to `/api/ask` on a server without the
+stream endpoint.
 
 ### LLM call #1: understanding and decomposition
 
@@ -570,8 +641,9 @@ rejected with a note, never converted.
 They are independent by design: each reads only facts, never another decision's output. A rule
 that throws or times out becomes an `ERROR` result for that decision alone; the others and the
 answer still come back. The canonical example (year 3, GPA 8.2, holds a Sports Scholarship) runs
-all three decisions in about 0.6 ms once warm. The two Bedrock calls are sequential, because
-call #2 needs the decisions that depend on call #1.
+all three decisions in about 0.6 ms once warm. Call #2 needs the decisions that depend on call #1,
+so for a question with decisions the two calls run one after the other. A question without any
+gets its answer from a call #2 started alongside call #1; see [Response time](#response-time).
 
 ### Recombination
 
@@ -662,7 +734,7 @@ server log adds a line per stage:
 The organization **always comes from a credential, never from the request**:
 
 - on the dashboard, from the subject of a signed JWT;
-- on `/api/ask`, from the assistant token, looked up in the database.
+- on `/api/ask` and `/api/ask/stream`, from the assistant token, looked up in the database.
 
 An organization ID in a body, path or query string is never used.
 
@@ -700,14 +772,39 @@ check for all 19 test questions.
 - **Generation:** 256 random bits from `SecureRandom`, base64url-encoded with an `ast_` prefix (47 characters), so a leaked token is easy to recognize and impossible to guess.
 - **Validation:** looked up in `assistants` on **every** `/api/ask` call, with no caching. Unknown, malformed and rotated tokens all get the same `401 INVALID_ASSISTANT_TOKEN`, so probing learns nothing.
 - **Rotation:** "Regenerate" in the dashboard (`POST /api/dashboard/assistant/regenerate`, behind a confirmation) replaces the token in place. The old one stops working on the next request, and the new embed code is shown.
-- **Scope:** a token is a public, read-only capability. It can only ask questions of its own organization's assistant. Bearer credentials are only read on `/api/dashboard/**`, so a token is useless there.
+- **Scope:** a token is a public, read-only capability. It can only ask questions of its own organization's assistant. Bearer credentials are only read on `/api/dashboard/**`, so a token is useless there. It can't open a document either (below).
+
+### Document access
+
+Uploaded PDFs are private. They are stored outside the web root under server-generated paths,
+and no endpoint serves a whole document to visitors. The dashboard API, behind the JWT, only
+returns document details, never file contents.
+
+The one way a visitor sees part of a document is the link behind an answer's citation:
+
+- **It opens only the cited page**, as a new one-page PDF built for the request, not the
+  document it came from.
+- **Only an answer can hand one out.** The link carries an HMAC-SHA256 signature over the
+  assistant token, document, page and expiry, with a key derived from `JWT_SECRET`. The
+  assistant token, which is public in the embed snippet, is not enough to make one. Changing
+  the page, document, token or expiry breaks the signature, and the result is the same `404`
+  as for a document that doesn't exist.
+- **It expires** after `CITED_PAGE_LINK_TTL` (24 h): `410 LINK_EXPIRED`, "ask the question
+  again". Replacing the assistant token retires every link at once (`401`).
+- **It can be switched off:** with `CITED_PAGE_LINKS=false`, references carry no link and the
+  endpoint serves nothing. The sources are still listed by name and page.
+
+So a visitor can read exactly the pages the assistant quoted to them, for a limited time. That
+is the same text the answer was grounded in.
+`AskPipelineIntegrationTest.aReferenceLinkOpensOnlyTheCitedPageAndOnlyAsSigned` and
+`PublicDocumentLinksTest` cover each rule.
 
 ### Authentication
 
 - **Accounts:** organizations register with email and password (bcrypt). Login gives the same 401 for an unknown email and a wrong password, and both paths run one bcrypt check, so responses don't reveal which emails exist.
 - **JWTs:** HS256, signed with `JWT_SECRET` (at least 32 bytes, checked at startup), carrying `sub` = organization ID, a 24-hour expiry and the issuer. They are verified by Spring Security's resource-server support, not a hand-written filter.
-- **Routes:** `/api/dashboard/**` requires a JWT. `/api/auth/**`, `/api/ask`, `/api/public/**`, `/widget.js` and the health check are public. **Everything else is denied** (401), so unknown paths reveal nothing.
-- **CORS:** `/api/ask` and `/api/public/**` accept any origin, because the widget runs on customer sites and uses no cookies. The dashboard API only accepts `APP_BASE_URL`.
+- **Routes:** `/api/dashboard/**` requires a JWT. `/api/auth/**`, `/api/ask`, `/api/ask/stream`, `/api/public/**`, `/widget.js` and the health check are public. **Everything else is denied** (401), so unknown paths reveal nothing.
+- **CORS:** `/api/ask`, `/api/ask/stream` and `/api/public/**` accept any origin, because the widget runs on customer sites and uses no cookies. The dashboard API only accepts `APP_BASE_URL`.
 
 ### Other safeguards
 
@@ -737,8 +834,9 @@ Errors always use one shape: `{"error": "CODE", "message": "human-readable"}`.
 | `POST` | `/api/dashboard/retrieval/preview` | JWT | `{"question"}` → the chunks retrieval would use, with every score (no LLM call) |
 | `GET` | `/api/dashboard/usage` | JWT | Asked / answered / couldn't-answer counts, a 14-day series (UTC), the latest 20 questions |
 | `POST` | `/api/ask` | assistant token | `{"assistantToken","question","history"?}` → `{answer, outcome, references, decisionsUsed}`; `history` is `[{"question","answer"}]`, oldest first |
+| `POST` | `/api/ask/stream` | assistant token | The same request; the answer as server-sent events while it is written: `answer` (the text so far), then `done` (the `/api/ask` response) or `error`. See [Streaming the answer](#streaming-the-answer) |
 | `GET` | `/api/public/assistants/{token}` | assistant token | The organization's display name, for the widget and public page |
-| `GET` | `/api/public/assistants/{token}/documents/{id}` | assistant token | A cited PDF, inline (the `url` of a reference) |
+| `GET` | `/api/public/assistants/{token}/documents/{id}/pages/{page}?expires&signature` | signed link | The cited page as a one-page PDF (a reference's `url`); see [Document access](#document-access) |
 | `GET` | `/widget.js` | public | The embeddable chat widget |
 | `GET` | `/actuator/health` | public | Health check |
 
@@ -747,7 +845,7 @@ The main error codes:
 | Area | Codes |
 |---|---|
 | Uploads | `INVALID_FILE_TYPE` (415), `INVALID_PDF` / `EMPTY_FILE` / `PAGE_LIMIT_EXCEEDED` (400), `FILE_TOO_LARGE` (413), `DOCUMENT_LIMIT_EXCEEDED` (409) |
-| `/api/ask` | `INVALID_ASSISTANT_TOKEN` (401), `EMPTY_QUESTION` / `QUESTION_TOO_LONG` (400), `LLM_UNAVAILABLE` (503) |
+| `/api/ask`, `/api/ask/stream` | `INVALID_ASSISTANT_TOKEN` (401), `EMPTY_QUESTION` / `QUESTION_TOO_LONG` (400), `LLM_UNAVAILABLE` (503; an `error` event once a stream has started) |
 | Infrastructure | `SERVICE_UNAVAILABLE` (503, database), `INTERNAL_ERROR` (500) |
 
 Bedrock throttling, 5xx errors and timeouts are retried once with backoff. Permanent errors (access
@@ -792,11 +890,15 @@ curl -X POST localhost:8080/api/ask -H 'Content-Type: application/json' \
   within the HTTP request.
 - **Files are on local disk**, so a second backend instance wouldn't see them.
 - **No OCR.** A scanned PDF fails with a clear reason.
-- **There is no rate limiting** on `/api/ask`. Anyone with a token can drive Bedrock cost.
+- **There is no rate limiting** on `/api/ask` or `/api/ask/stream`. Anyone with a token can drive Bedrock cost.
 - **One login per organization.** There are no users, roles, password reset or email
   verification. The JWT lives in `localStorage`, which is simple but readable by an XSS. React
   and the widget render no HTML from the API, which keeps that risk low.
-- **Answers aren't streamed**, so a visitor waits for the whole answer, typically a few seconds.
+- **Only the OpenAI-compatible provider streams.** With `LLM_PROVIDER=bedrock` (Claude through
+  `InvokeModel`), a visitor waits for the whole answer. `InvokeModelWithResponseStream` would fix
+  this behind the same `invokeStreaming` method.
+- **A visitor who leaves doesn't cancel the answer.** The LLM call runs to the end, which costs
+  tokens nobody reads.
 - **English only.** The keyword search uses the English text-search configuration, and the
   prompts are in English.
 - **`qa_log` keeps visitors' questions indefinitely**, with no retention policy or redaction.
@@ -807,12 +909,12 @@ curl -X POST localhost:8080/api/ask -H 'Content-Type: application/json' \
 |---|---|
 | Ingestion | An **async processing queue** (SQS + worker, or a job table) with status polling or webhooks; retries with backoff for embedding throttling; OCR (Textract) for scanned PDFs; re-indexing when the embedding model changes |
 | Storage | **S3** for PDFs (with SSE-KMS and per-organization prefixes) behind the existing `DocumentStorage` seam; presigned uploads straight from the browser |
-| Abuse and cost | **Rate limiting** per token and per IP on `/api/ask` (e.g. a token bucket in Redis or at the API gateway), an origin allow-list per assistant, per-organization monthly quotas, a WAF |
+| Abuse and cost | **Rate limiting** per token and per IP on `/api/ask` and `/api/ask/stream` (e.g. a token bucket in Redis or at the API gateway), an origin allow-list per assistant, per-organization monthly quotas, a WAF |
 | Scale and availability | **Multi-region** deployment with Neon read replicas, stateless backend instances behind a load balancer (the app holds no session state), an HNSW vector index once organizations grow past thousands of chunks, Bedrock cross-region inference profiles for capacity |
 | Decisions | **Per-organization rule parameters** (thresholds, weights, keyword lists) stored as data and edited in the dashboard, with versioning and an audit of which rule version decided each answer; a rules test harness per organization |
-| Quality | An evaluation set (like `test-data/test-questions.json`) run against the real model in CI; feedback buttons in the widget; a reranker; streaming answers |
+| Quality | An evaluation set (like `test-data/test-questions.json`) run against the real model in CI; feedback buttons in the widget; a reranker; streaming for the Claude `InvokeModel` provider |
 | Security | httpOnly session cookies with CSRF protection instead of `localStorage`; multiple users per organization with roles; password reset, email verification, MFA; token expiry or scoped tokens; secrets in AWS Secrets Manager; data-retention and PII-redaction policy for `qa_log` |
-| Operations | Structured logs and tracing (OpenTelemetry) across the pipeline stages; metrics for latency, Bedrock errors and the not-found rate; alerting; a container image and IaC for deployment (deliberately not built here, since the agreed setup has no containers); a paid Neon plan or its pooler for higher connection counts |
+| Operations | Structured logs and tracing (OpenTelemetry) across the pipeline stages; metrics for latency, Bedrock errors and the not-found rate; alerting; a container image and IaC for deployment (this MVP runs locally against Neon); a paid Neon plan or its pooler for higher connection counts |
 
 ---
 

@@ -11,7 +11,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.ActiveProfiles;
 
-/** Phase 1 smoke test: the app boots against the database and reports UP without auth. */
+/** Smoke test: the app boots against the database and reports UP without auth. */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles("test")
 class HealthEndpointIntegrationTest {

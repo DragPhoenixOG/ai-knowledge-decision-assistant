@@ -85,10 +85,11 @@ export function KnowledgeBasePage() {
             ? { tone: 'success', text: `${doc.filename} is ready: ${plural(doc.pageCount ?? 0, 'page')}, ${plural(doc.chunkCount, 'section')} indexed.` }
             : { tone: 'error', text: `${doc.filename} could not be processed: ${doc.errorMessage ?? 'unknown error'}` })
         } catch (e) {
+          // Status 0 is a network failure: the request never got an answer, so it is worth retrying.
           update(next.id, {
             phase: 'failed',
             error: e instanceof ApiError ? e.message : 'Upload failed. Check your connection and try again.',
-            retryable: !(e instanceof ApiError) || e.status >= 500 || e.status === 408 || e.status === 429,
+            retryable: !(e instanceof ApiError) || e.status === 0 || e.status >= 500 || e.status === 408 || e.status === 429,
           })
         }
         await reloadDocs(true)

@@ -94,6 +94,12 @@ export interface AskResponse {
   decisionsUsed: DecisionResult[]
 }
 
+/** The answer while it is being written: the whole text so far, and the pages cited so far. */
+export interface AnswerSoFar {
+  text: string
+  references: Reference[]
+}
+
 export interface PublicAssistantInfo {
   organizationName: string
 }

@@ -56,8 +56,8 @@ import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.ResultActions;
 
 /**
- * Phase 10 acceptance: the error-handling checklist from the spec, one test per item, in the
- * spec's order (docs/error-handling.md is the same list with curl commands). Every error must
+ * The error-handling checklist from the assignment, one test per item, in the
+ * assignment's order (docs/error-handling.md is the same list with curl commands). Every error must
  * be {"error": CODE, "message": text} and nothing else, with a sane HTTP status; "no relevant
  * knowledge" must be a normal 200 answer, not an error.
  *
@@ -244,7 +244,8 @@ class ErrorHandlingChecklistIntegrationTest {
             .andExpect(jsonPath("$.decisionsUsed[2].status").value("DECIDED"))
             .andExpect(jsonPath("$.decisionsUsed[2].value").value(66))
             .andExpect(jsonPath("$.answer").value(Matchers.not(Matchers.containsString("bug in a rule"))));
-        assertThat(fakeLlm.answerCalls()).as("the answer is still written, from partial results").isEqualTo(1);
+        assertThat(fakeLlm.answerDecisions()).as("the answer is still written, from partial results")
+            .contains(List.of("merit_eligibility", "policy_category", "scholarship_strength"));
     }
 
     // 8. Document-processing failure ----------------------------------------------------------

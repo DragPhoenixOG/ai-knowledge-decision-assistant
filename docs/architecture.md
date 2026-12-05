@@ -3,7 +3,8 @@
 This page is the reference for the system's shape. It covers the components, how a request
 travels through them, where the data lives, and where the line between the language model and
 the rule engine runs. The root [README](../README.md) summarizes it, and the
-[demo script](demo-script.md) walks through it on screen.
+[demo script](demo-script.md) walks through it on screen. For classes, methods, constants and wire formats, see the
+[low-level design](architect.md).
 
 ## The system at a glance
 
@@ -86,7 +87,7 @@ organization explicitly.
 | `knowledgebase/` | `KnowledgeBaseService`, `DocumentIngestionService`, `PdfTextExtractor`, `TextChunker`, `BedrockEmbeddingClient`, `RetrievalService`, `LocalDocumentStorage`, `StaleProcessingSweeper` | Upload validation and limits. Per-page text extraction. Page-bounded chunking. Titan embeddings. Hybrid vector + keyword search restricted to one organization. Failing documents stuck in processing |
 | `llm/` | `LlmClient`, `BedrockLlmClient`, `PromptTemplates`, `DecompositionSchema`, `DecompositionParser` | The only code that talks to Claude: LLM call #1 (understand) and LLM call #2 (answer). Prompts live as text files in `resources/prompts/` |
 | `decision/` | `DecisionCatalog`, `DecisionFacts`, `DecisionOrchestrator`, `MeritScholarshipEligibilityRule`, `PolicyCategoryRule`, `ScholarshipStrengthScoreRule` | System 1: typed facts and deterministic Easy Rules decisions, run in parallel. No model calls |
-| `pipeline/` | `AskController`, `AskPipelineService`, `Citations`, `AskAuditService` | `/api/ask`: orchestrates the stages, combines their outputs, builds references, writes `qa_log` and `usage_events` |
+| `pipeline/` | `AskController`, `AskPipelineService`, `Citations`, `LiveAnswer`, `AskAuditService` | `/api/ask` and `/api/ask/stream`: orchestrates the stages, combines their outputs, builds references, streams the answer as it is written, writes `qa_log` and `usage_events` |
 | `common/` | `GlobalExceptionHandler`, `ApiError`, `ApiException` | One JSON error shape, `{"error","message"}`, for every failure. Internals are logged, never returned |
 
 In the **frontend** (React 19 + TypeScript + Tailwind):
@@ -97,12 +98,12 @@ In the **frontend** (React 19 + TypeScript + Tailwind):
 
 The **widget** is a single dependency-free script. It renders a floating chat button inside a
 Shadow DOM, reads the token from its own `data-assistant-token` attribute, and calls
-`/api/public/assistants/{token}` and `/api/ask` on the origin it was loaded from. It inserts
+`/api/public/assistants/{token}` and `/api/ask/stream` on the origin it was loaded from. It inserts
 answers as text, never as HTML.
 
 ## Request flows
 
-### 1. A visitor asks a question: `POST /api/ask`
+### 1. A visitor asks a question: `POST /api/ask` or `/api/ask/stream`
 
 This is the flow the brief is about. The language model works on either side of the rule
 engine, never inside it.
@@ -131,10 +132,15 @@ sequenceDiagram
         P->>A: log NOT_IN_KNOWLEDGE_BASE
         P-->>V: "I couldn't find the answer…" (no LLM call)
     else relevant chunks
-        P->>L: understand(question, chunks)
-        L->>C: LLM call #1 (JSON schema)
-        C-->>L: {question_type, intent, facts, decisions}
-        L-->>P: Decomposition
+        par answer started early, with no decisions
+            P->>L: generateAnswer(question, [], chunks)
+            L->>C: LLM call #2: excerpts + question
+        and
+            P->>L: understand(question, chunks)
+            L->>C: LLM call #1 (JSON schema)
+            C-->>L: {question_type, intent, facts, decisions}
+            L-->>P: Decomposition
+        end
         P->>D: run(decomposition)
         par one thread per requested decision
             D->>D: merit_eligibility (BOOLEAN)
@@ -144,13 +150,21 @@ sequenceDiagram
             D->>D: scholarship_strength (SCORE)
         end
         D-->>P: List<DecisionResult> (≈1 ms, no network)
-        P->>L: generateAnswer(question, decomposition, decisions, chunks)
-        L->>C: LLM call #2: excerpts + decision results + question
-        C-->>L: cited answer, or NOT_IN_KNOWLEDGE_BASE
-        L-->>P: answer
+        alt no decisions
+            C-->>L: cited answer, or NOT_IN_KNOWLEDGE_BASE
+            P-->>V: stream only: "answer" events, the early answer so far
+            L-->>P: the early answer
+        else decisions
+            P->>L: cancel the early answer (never shown)
+            P->>L: generateAnswer(question, decisions, chunks)
+            L->>C: LLM call #2: excerpts + decision results + question
+            C-->>L: cited answer, or NOT_IN_KNOWLEDGE_BASE
+            P-->>V: stream only: "answer" events, the answer so far
+            L-->>P: answer
+        end
         P->>P: references = retrieved pages the answer cites
         P->>A: qa_log row (decomposition_json, decisions_json, answer, references) + usage_events
-        P-->>V: {answer, outcome, references, decisionsUsed}
+        P-->>V: {answer, outcome, references, decisionsUsed} (stream: the "done" event)
     end
 ```
 
@@ -184,12 +198,21 @@ Step by step:
    `DocumentName.pdf — Page N`) and the decision results (as JSON) into separate tagged blocks of
    the answer prompt. The system prompt tells Claude that a `DECIDED` value is the outcome, to be
    explained rather than re-evaluated.
-7. **LLM call #2, answer.** Claude writes a short answer (paragraphs, `- ` bullets, `**bold**`
+7. **LLM call #2, answer.** It is started at step 4, alongside call #1, with no decisions. If
+   call #1 asked for none, that answer is used as is; its prompt is the same either way. If it
+   asked for decisions, the early call is cancelled and a new one gets the results. So most
+   questions wait for the longer of the two calls instead of both (`ASK_PARALLEL_ANSWER`).
+   Claude writes a short answer (paragraphs, `- ` bullets, `**bold**`
    key facts) that cites its sources. If the excerpts don't contain the answer, it replies
    exactly `NOT_IN_KNOWLEDGE_BASE`; a partial answer followed by that marker keeps the answer.
+   On `/api/ask/stream`, the answer that will be used is sent as it is written (`LiveAnswer`):
+   the whole text so far in each `answer` event, citations already numbered, never the marker
+   and never a half-written citation. The early answer stays hidden until call #1 asks for no
+   decision, so a cancelled one is never seen.
 8. **References.** The response lists the retrieved pages the answer actually cites, numbered.
    Each citation in the text becomes a marker such as `[1]`, and each reference has a link that
-   opens the PDF at its page. A citation the model invents never becomes a reference.
+   opens that page alone, as a one-page PDF, through a signed link that expires. A citation the
+   model invents never becomes a reference.
 9. **Audit and respond.** The `qa_log` row stores the two halves separately:
    - `decomposition_json` is what the LLM produced;
    - `decisions_json` is what the rules produced.
@@ -198,7 +221,8 @@ Step by step:
 
 If any stage fails:
 
-- the visitor gets a clean JSON error (for example `503 LLM_UNAVAILABLE`);
+- the visitor gets a clean JSON error (for example `503 LLM_UNAVAILABLE`), or on
+  `/api/ask/stream`, once the answer has started, an `error` event with the same body;
 - the `qa_log` row is still written, with outcome `FAILED`;
 - a single failing rule only turns that one decision into `ERROR`.
 
