@@ -36,6 +36,7 @@ ORGANIZATIONS = {
     "org-a": "Acme University",
     "org-b": "Globex Corporation",
     "org-c": "Ash Hospitality",
+    "org-d": "Vicky's Restro",
 }
 
 styles = getSampleStyleSheet()

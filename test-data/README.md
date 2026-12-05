@@ -1,6 +1,6 @@
 # Test data
 
-There are three fictional organizations, each with its own documents. Acme and Globex come with
+There are four fictional organizations, each with its own documents. Acme and Globex come with
 nineteen questions and their expected answers. The data is synthetic, written for this project,
 and contains no real people or institutions.
 
@@ -9,11 +9,15 @@ and contains no real people or institutions.
 | [`org-a/`](org-a/README.md) | **Acme University**: scholarships, attendance, academic calendar | 3 PDFs, 10 pages | A1–A12 |
 | [`org-b/`](org-b/README.md) | **Globex Corporation**: HR leave, remote work, expenses | 3 PDFs, 8 pages | B1–B7 |
 | [`org-c/`](org-c/) | **Ash Hospitality**: a hotel company's booking policy, house rules, services and an About page | 4 PDFs, 9 pages | C1–C11, in `LocalEmbeddingRetrievalIntegrationTest` |
+| [`org-d/`](org-d/) | **Vicky's Restro**: a restaurant chain's menu, bookings, delivery, allergens, staff, hygiene, refunds, loyalty, suppliers and hours | 10 PDFs, 100 pages | D1–D15, in [`test-questions.md`](test-questions.md#vickys-restro-org-d) and [`org-d/questions.json`](org-d/questions.json) |
 
 - [`test-questions.md`](test-questions.md) lists every question, with its category, the organization it is asked to, the expected outcome, the pages to cite, the decisions that should run (and their values), and what a good answer says.
 - [`test-questions.json`](test-questions.json) holds the same questions in machine-readable form, along with the two demo logins.
 
-Every PDF is within the brief's limits: at most 20 pages and 10 MB. The largest is 5 pages and 10 KB.
+Every PDF is within the brief's limits: at most 20 pages and 10 MB. Org D's ten PDFs, at 10 pages
+each, sit at `app.knowledge-base.max-documents` (10 documents) while staying well under the
+20-page and 10 MB per-file limits; every other organization's PDFs are smaller, the largest being
+5 pages and 10 KB.
 
 ## Loading it into a running backend
 

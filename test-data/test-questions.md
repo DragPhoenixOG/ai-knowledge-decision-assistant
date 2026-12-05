@@ -18,7 +18,9 @@ things read that file:
 | **Acme University** (A) | [`org-a/`](org-a/README.md) | `admin@acme-university.test` / `acme-demo-2026` |
 | **Globex Corporation** (B) | [`org-b/`](org-b/README.md) | `people@globex-corp.test` / `globex-demo-2026` |
 
-The logins are demo-only and protect nothing.
+The logins are demo-only and protect nothing. A third organization, Vicky's Restro (org D), has
+its own question list further down; it is reference data only and isn't part of the nineteen
+questions above or the automated flow described below.
 
 ## Coverage
 
@@ -288,6 +290,192 @@ can vary between runs. That isn't a failure.
 - **Cites:** nothing
 - **Decisions:** none. Retrieval finds nothing relevant, so neither the model nor the rules run.
 - **What this shows:** Acme's scholarship rules are invisible to Globex's assistant.
+
+---
+
+## Vicky's Restro (org D)
+
+A fourth organization, a restaurant chain, with 10 PDFs of 10 pages each — one at the document
+count limit (`app.knowledge-base.max-documents`) with realistically sized policies, rather than
+the small 2–5 page documents in org A/B/C.
+
+Unlike Acme and Globex, these fifteen questions (D1–D15) are **not** in
+[`test-questions.json`](test-questions.json), so they are not asked by
+`node scripts/demo-data.mjs ask` or checked by `TestDataIntegrationTest`. They are reference data
+for manual testing against a running backend (register an organization by hand and upload
+`org-d/`'s PDFs), the same way Ash Hospitality's C1–C11 live only in
+`LocalEmbeddingRetrievalIntegrationTest` rather than in this file's automated flow. The same
+questions, in the machine-readable shape used by `test-questions.json`, are in
+[`org-d/questions.json`](org-d/questions.json), kept separate so nothing picks it up by accident.
+
+There is no `merit_eligibility` or `scholarship_strength` decision here — those are specific to
+Acme's scholarships — so the only System 1 decision a restaurant question can trigger is
+`policy_category`, and it lands on FINANCIAL, DISCIPLINARY or GENERAL depending on the question's
+wording, never ACADEMIC.
+
+### D1 · Direct information
+
+> How much does the Butter Chicken cost?
+
+- **Outcome:** ANSWERED
+- **Cites:** Menu_and_Pricing.pdf, page 4
+- **Decisions:** none
+- **A good answer:** Rs. 420.
+
+### D2 · Direct information
+
+> What is the delivery fee, and when is delivery free?
+
+- **Outcome:** ANSWERED
+- **Cites:** Delivery_and_Takeaway_Policy.pdf, page 2
+- **Decisions:** none
+- **A good answer:** Rs. 40 on orders under Rs. 1,000; free at Rs. 1,000 or more.
+
+### D3 · Policy
+
+> What should I do if I have a severe food allergy?
+
+- **Outcome:** ANSWERED
+- **Cites:** Allergen_and_Dietary_Information.pdf, page 2 (page 5 for nut-free preparation)
+- **Decisions:** `policy_category` = GENERAL ("allergy" isn't a financial, disciplinary or academic topic)
+- **A good answer:**
+  - Tell the server before ordering, not after the food arrives; the kitchen is not an
+    allergen-free environment, even for dishes labelled GF or VG.
+  - A severe allergy (one that has caused anaphylaxis) should ask about the nut-free prep option.
+
+### D4 · Procedural
+
+> How do I book a table for a group of 10?
+
+- **Outcome:** ANSWERED
+- **Cites:** Reservation_and_Seating_Policy.pdf, pages 1 and 4; Menu_and_Pricing.pdf page 9
+- **Decisions:** none
+- **A good answer:**
+  - Book through the app or by phone, up to 30 days ahead.
+  - A party of 8 or more needs a Rs. 500 deposit, deducted from the final bill.
+  - A party of 10 or more must also pre-order from the menu at least 24 hours ahead.
+
+### D5 · Procedural
+
+> How do I get a refund for a billing error?
+
+- **Outcome:** ANSWERED
+- **Cites:** Refund_and_Complaint_Policy.pdf, pages 4 and 7
+- **Decisions:** `policy_category` = FINANCIAL (`refund` is a financial topic)
+- **A good answer:**
+  - A billing complaint is checked against the till record first; the guest isn't asked to prove it.
+  - Refunds are approved by a Shift Manager up to Rs. 1,000, a Branch Manager up to Rs. 5,000, and
+    an Area Manager above that.
+
+### D6 · Policy
+
+> What happens if a staff member is accused of harassment?
+
+- **Outcome:** ANSWERED
+- **Cites:** Staff_Handbook.pdf, pages 6 and 7
+- **Decisions:** `policy_category` = DISCIPLINARY (`harassment` is a disciplinary topic, checked
+  first, same as B6)
+- **A good answer:**
+  - Escalated to HR within 24 hours, independently of the branch's own management chain.
+  - A confirmed finding can skip straight to suspension or termination, rather than starting at a
+    verbal warning.
+
+### D7 · Direct information
+
+> What temperature must the fridge be kept at?
+
+- **Outcome:** ANSWERED
+- **Cites:** Health_and_Hygiene_Standards.pdf, page 2
+- **Decisions:** none
+- **A good answer:** 5°C or below.
+
+### D8 · Direct information
+
+> How many loyalty points do I earn per 100 rupees spent, and how do I redeem them?
+
+- **Outcome:** ANSWERED
+- **Cites:** Loyalty_Program_and_Promotions.pdf, pages 2 and 4
+- **Decisions:** none
+- **A good answer:** 1 point per Rs. 100 spent; 100 points redeem for a Rs. 100 discount, in
+  multiples of 100.
+
+### D9 · Comparison
+
+> What's the difference between ordering delivery and ordering takeaway?
+
+- **Outcome:** ANSWERED
+- **Cites:** Delivery_and_Takeaway_Policy.pdf, pages 2 and 5
+- **Decisions:** none
+- **A good answer:**
+
+  | | Delivery | Takeaway |
+  |---|---|---|
+  | Fee | Rs. 40, free above Rs. 1,000 | none |
+  | Discount | none | 10% off the food total |
+  | Typical time | ~45 minutes | collected by the guest |
+  | Combos | not available | available |
+
+### D10 · Procedural
+
+> How do I escalate a complaint about food quality that the branch hasn't resolved?
+
+- **Outcome:** ANSWERED
+- **Cites:** Refund_and_Complaint_Policy.pdf, pages 2, 3 and 10
+- **Decisions:** `policy_category` = GENERAL ("food quality" matches no financial, disciplinary or
+  academic keyword)
+- **A good answer:** a complaint is acknowledged within 24 hours and the branch aims to resolve it
+  within 48 hours; three or more complaints about the same branch in 60 days are escalated
+  directly to the Area Manager.
+
+### D11 · Direct information
+
+> What are the restaurant's opening hours on weekdays?
+
+- **Outcome:** ANSWERED
+- **Cites:** Opening_Hours_and_Holiday_Schedule.pdf, page 1
+- **Decisions:** none
+- **A good answer:** 11:00 am to 11:00 pm, Monday to Thursday (11:00 am to midnight Friday to
+  Sunday).
+
+### D12 · Policy
+
+> What is the local sourcing policy for ingredients?
+
+- **Outcome:** ANSWERED
+- **Cites:** Supplier_and_Procurement_Policy.pdf, page 3
+- **Decisions:** `policy_category` = GENERAL ("sourcing" and "supplier" match no financial,
+  disciplinary or academic keyword)
+- **A good answer:** at least 30% of fresh produce, by purchase value, comes from farms within
+  100 km of the branch they supply, checked against invoices.
+
+### D13 · Not in the knowledge base (another organization's topic)
+
+> What is the minimum GPA for the Merit Scholarship?
+
+- **Outcome:** NOT_IN_KNOWLEDGE_BASE
+- **Cites:** nothing
+- **Decisions:** none
+- **What this shows:** Acme's scholarship rules are invisible to Vicky's Restro's assistant, the
+  same isolation A11/B7/C8 show between the other organizations.
+
+### D14 · Not in the knowledge base
+
+> Do you offer valet parking?
+
+- **Outcome:** NOT_IN_KNOWLEDGE_BASE
+- **Cites:** nothing
+- **Decisions:** none
+- **A good answer:** "I couldn't find the answer to that in Vicky's Restro's documents…"
+
+### D15 · Direct information
+
+> How many hours' notice must a supplier give for a food recall?
+
+- **Outcome:** ANSWERED
+- **Cites:** Supplier_and_Procurement_Policy.pdf, page 8
+- **Decisions:** none
+- **A good answer:** within 2 hours of the recall being issued; affected stock is pulled from
+  every branch that received it immediately.
 
 ---
 

@@ -21,7 +21,7 @@ their results back to the LLM to explain.
 | [`docs/isolation-tests.md`](docs/isolation-tests.md) | Multi-tenant isolation tests and their results |
 | [`docs/error-handling.md`](docs/error-handling.md) | Every error code, how to trigger it, which test covers it |
 | [`docs/demo-script.md`](docs/demo-script.md) | Timed outline for the demo video |
-| [`test-data/`](test-data/README.md) | Three fictional organizations and their PDFs, two demo logins, 19 test questions |
+| [`test-data/`](test-data/README.md) | Four fictional organizations and their PDFs, two demo logins, 19 test questions (plus Ash Hospitality's and Vicky's Restro's, kept as reference data) |
 
 ---
 
