@@ -47,7 +47,8 @@ snippet on your site.
 
 ## Demo
 
-`demo-external-page.html` is a fictional "Acme University" homepage standing in for a customer
+`demo-restaurant-page.html` (a fictional "Vicky's Restro" restaurant, used in the demo video) and
+`demo-external-page.html` (a fictional "Acme University") are homepages standing in for a customer
 site. Paste your snippet at the bottom (replacing the placeholder token) and open the file
 directly in a browser, or serve the folder with any static server, e.g.
 `python3 -m http.server 5500 --directory embed-widget`.

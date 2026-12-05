@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Vicky's Restro — North Indian Kitchen, Dine-in, Takeaway &amp; Delivery</title>
+  <!--
+    A stand-in for a customer's own website: plain static HTML, no connection to the
+    assistant's dashboard app. The only integration is the <script> snippet at the bottom.
+  -->
+  <style>
+    :root { --maroon: #6b1d1d; --saffron: #f2a541; --ink: #2b2118; --muted: #6b5d50; --bg: #fbf6ee; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: Georgia, "Times New Roman", serif; color: var(--ink); background: var(--bg); }
+    a { color: inherit; }
+    .topbar { background: var(--maroon); color: #f3d9c4; font: 13px/1.4 system-ui, sans-serif; padding: 8px 32px; text-align: right; }
+    nav { background: #fff; border-bottom: 4px solid var(--saffron); display: flex; align-items: center; gap: 32px; padding: 18px 32px; flex-wrap: wrap; }
+    .logo { font-size: 26px; font-weight: bold; color: var(--maroon); letter-spacing: .5px; }
+    .logo span { color: var(--saffron); }
+    nav ul { display: flex; gap: 24px; list-style: none; margin: 0; padding: 0; font: 15px system-ui, sans-serif; flex-wrap: wrap; }
+    nav li a { text-decoration: none; color: var(--maroon); }
+    .hero { background: linear-gradient(120deg, var(--maroon), #9a3412); color: #fff; padding: 72px 32px; }
+    .hero h1 { font-size: 42px; margin: 0 0 12px; max-width: 760px; }
+    .hero p { font: 18px/1.5 system-ui, sans-serif; max-width: 640px; color: #fbe3cf; margin: 0 0 28px; }
+    .btn { display: inline-block; background: var(--saffron); color: var(--maroon); font: 600 15px system-ui, sans-serif; padding: 12px 22px; border-radius: 4px; text-decoration: none; }
+    main { max-width: 1080px; margin: 0 auto; padding: 48px 32px; }
+    h2 { color: var(--maroon); font-size: 28px; margin: 0 0 20px; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 20px; }
+    .card { background: #fff; border-top: 4px solid var(--saffron); padding: 22px; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+    .card h3 { margin: 0 0 8px; color: var(--maroon); }
+    .card p { font: 15px/1.55 system-ui, sans-serif; color: var(--muted); margin: 0 0 12px; }
+    .card a { font: 600 14px system-ui, sans-serif; color: var(--maroon); }
+    .hours { margin-top: 40px; display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 20px; }
+    .callout { background: #fff4e0; border-left: 4px solid var(--saffron); padding: 18px 22px; font: 15px/1.55 system-ui, sans-serif; }
+    table { border-collapse: collapse; font: 15px/1.6 system-ui, sans-serif; }
+    td { padding: 2px 16px 2px 0; }
+    footer { background: var(--maroon); color: #e9c9b3; font: 14px/1.6 system-ui, sans-serif; padding: 32px; margin-top: 24px; }
+    footer strong { color: #fff; }
+  </style>
+</head>
+<body>
+  <div class="topbar">Free delivery on orders of Rs. 1,000 or more, within 7 km of your branch</div>
+  <nav>
+    <div class="logo">VICKY'S <span>RESTRO</span></div>
+    <ul>
+      <li><a href="#">Menu</a></li>
+      <li><a href="#">Book a table</a></li>
+      <li><a href="#">Delivery &amp; takeaway</a></li>
+      <li><a href="#">Loyalty</a></li>
+      <li><a href="#">Contact</a></li>
+    </ul>
+  </nav>
+
+  <section class="hero">
+    <h1>Butter Chicken, biryani and fresh tandoor breads, every day</h1>
+    <p>Dine in, take away or order delivery from your nearest branch. Questions about the menu,
+      allergens, bookings or our loyalty points? Ask our assistant in the bottom-right corner.</p>
+    <a class="btn" href="#">Book a table</a>
+  </section>
+
+  <main>
+    <h2>Plan your visit</h2>
+    <div class="cards">
+      <article class="card">
+        <h3>Menu &amp; prices</h3>
+        <p>Starters, vegetarian and non-vegetarian mains, breads, rice, desserts and family combos.</p>
+        <a href="#">See the menu →</a>
+      </article>
+      <article class="card">
+        <h3>Reservations</h3>
+        <p>Book through the app or by phone, up to 30 days ahead. Large groups and the private dining room welcome.</p>
+        <a href="#">Book a table →</a>
+      </article>
+      <article class="card">
+        <h3>Delivery &amp; takeaway</h3>
+        <p>Delivery within 7 km, or collect your order yourself and save on takeaway.</p>
+        <a href="#">Order now →</a>
+      </article>
+      <article class="card">
+        <h3>Allergens</h3>
+        <p>Every dish is checked against 14 allergens. Tell your server about any allergy before you order.</p>
+        <a href="#">Allergen guide →</a>
+      </article>
+    </div>
+    <div class="hours">
+      <div class="callout">
+        <strong>Opening hours</strong>
+        <table>
+          <tr><td>Monday to Thursday</td><td>11:00 am – 11:00 pm</td></tr>
+          <tr><td>Friday to Sunday</td><td>11:00 am – midnight</td></tr>
+        </table>
+      </div>
+      <div class="callout">
+        <strong>Have a question?</strong> Click the chat button in the bottom-right corner. Our assistant
+        answers from Vicky's Restro's own policies and shows which document and page each answer comes from.
+      </div>
+    </div>
+  </main>
+
+  <footer>
+    <strong>Vicky's Restro</strong> · hello@vickys-restro.example<br>
+    This is a fictional demo website used to show the embeddable assistant on an external site.
+  </footer>
+
+  <!-- ===================================================================================
+       ASSISTANT EMBED
+       Replace the line below with the <script> snippet from Dashboard → Assistant.
+       It loads widget.js from the backend and connects to your organization's assistant.
+       =================================================================================== -->
+  <script src="http://localhost:8080/widget.js" data-assistant-token="PASTE_YOUR_ASSISTANT_TOKEN_HERE" async></script>
+</body>
+</html>

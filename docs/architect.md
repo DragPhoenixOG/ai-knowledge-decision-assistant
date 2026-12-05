@@ -3331,7 +3331,7 @@ Widget error messages:
 | Snippet URL | Built from `app.api-base-url` (`API_BASE_URL`, default `http://localhost:8080`) + `/widget.js` |
 | CORS (README) | `/api/ask`, `/api/ask/stream`, `/api/public/**` accept any origin; the widget uses no cookies |
 
-`demo-external-page.html` is a fictional "Acme University" static page whose only integration is `<script src="http://localhost:8080/widget.js" data-assistant-token="PASTE_YOUR_ASSISTANT_TOKEN_HERE" async></script>` before `</body>`.
+`demo-restaurant-page.html` (fictional "Vicky's Restro", the demo video's site) and `demo-external-page.html` (fictional "Acme University") are static pages whose only integration is `<script src="http://localhost:8080/widget.js" data-assistant-token="PASTE_YOUR_ASSISTANT_TOKEN_HERE" async></script>` before `</body>`.
 
 #### Sequence: widget asks a streamed question
 
