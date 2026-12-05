@@ -23,7 +23,7 @@ Spring Security's 401/403 use the same shape
 
 ## Checklist
 
-The spec's list, in order. Run it against a live backend with
+The assignment's list, in order. Run it against a live backend with
 [`scripts/error-checklist.sh`](../scripts/error-checklist.sh) (bash + curl, see below); the same
 cases are automated in the tests named in the last column.
 

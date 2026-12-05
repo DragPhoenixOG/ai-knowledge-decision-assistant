@@ -43,7 +43,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
 /**
- * Phase 3 acceptance: upload → READY with chunks, every limit with its error code,
+ * Upload → READY with chunks, every limit with its error code,
  * delete, cross-org delete, and failures ending in FAILED (never stuck in PROCESSING).
  * Uses the offline FakeEmbeddingClient; data is committed and removed after each test.
  */

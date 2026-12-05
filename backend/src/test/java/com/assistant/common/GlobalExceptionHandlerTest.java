@@ -30,7 +30,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 
 /**
- * Phase 10: upstream and unexpected failures. Each exception carries the kind of detail a real
+ * Upstream and unexpected failures. Each exception carries the kind of detail a real
  * one would (AWS account IDs and ARNs, request IDs, the Neon host, SQL); the client must get
  * only {"error","message"} with a generic message, while the detail stays in the server log.
  */

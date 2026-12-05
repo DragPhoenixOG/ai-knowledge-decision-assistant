@@ -51,7 +51,7 @@ import org.springframework.test.web.servlet.ResultActions;
 import software.amazon.awssdk.services.bedrockruntime.BedrockRuntimeClient;
 
 /**
- * Phase 10: Bedrock failures, through the real code path. The production Titan and Claude
+ * Bedrock failures, through the real code path. The production Titan and Claude
  * clients and the real AWS SDK client (same retry strategy and timeouts as production, built by
  * {@link BedrockConfig#configure}) talk to {@link BedrockStub}, a local HTTP server that plays
  * Bedrock and injects faults. So the retry counts and timeouts checked here are the SDK's real

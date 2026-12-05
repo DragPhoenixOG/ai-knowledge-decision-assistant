@@ -28,7 +28,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Phase 5 acceptance: hybrid retrieval only ever reads the asking organization's chunks,
+ * Hybrid retrieval only ever reads the asking organization's chunks,
  * flags off-topic questions as not relevant, and returns the top-k best first.
  * Offline FakeEmbeddingClient; every test is rolled back.
  */

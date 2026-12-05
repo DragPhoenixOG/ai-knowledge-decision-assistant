@@ -176,8 +176,8 @@ after ~5 minutes idle takes a few seconds) and makes the first Bedrock call.
   2. Ask **A1**: *"What is the minimum GPA for the Merit Scholarship?"*
 - **Point at:**
   - the answer (7.5 on the 10-point scale);
-  - the source chip **Scholarship_Rules.pdf — Page 2**.
-- **Do:** switch to the PDF viewer, already on page 2.
+  - the citation **[1]** and the source **Scholarship Rules · p. 2**.
+- **Do:** click **[1]**: the cited page opens on its own (only that page, through a signed link).
 - **Point at:** *"The student's cumulative GPA is 7.5 or higher on the 10-point scale."*
 - **Say:** "The widget is one script, rendered in a Shadow DOM so the host page can't break it. The answer cites a page, and that page really says it."
 
@@ -258,7 +258,7 @@ The question is **A7**, which needs all three decision types:
 - **Do:** clear the backend terminal, then ask A7.
 - **Point at:**
   - the answer: eligible, with a strong application, 80/100;
-  - the source chip **Scholarship_Rules.pdf — Page 2** (and possibly page 4);
+  - the citations and the sources **Scholarship Rules · p. 2** (and possibly p. 4);
   - **How this was decided · 3 rule checks**: expand it to show **Merit scholarship eligibility: Eligible**, **Policy category: Financial** and **Scholarship application strength: 80 / 100**, each with its reason.
 - **Say:** "The answer is in plain language, but the three verdicts under it weren't written by the model. Let's see where each part came from."
 
@@ -320,13 +320,13 @@ The question is **A7**, which needs all three decision types:
 - **Point at:** the three blocks the application assembled:
   - `<documents>`: the same labelled excerpts;
   - `<decision_results>`: the three `DecisionResult`s as JSON, `"value" : true`, `"value" : "FINANCIAL"`, `"value" : 80`;
-  - `<question type="multi_condition_decision">`: the question.
+  - `<question>`: the question.
 - **Say:**
   - "This is the combination step, and it's plain application code: excerpts in one block, rule results in another."
   - "The system prompt tells Claude that a decided value is the outcome. It explains it and cites the rules, and it must not re-evaluate it."
 - **Point at:** `LLM answer reply:`, the final text with its `(Scholarship_Rules.pdf — Page 2)` citations; then `Ask for organization …: ANSWERED in … ms (3 decision(s), 1 reference(s))`.
-- **Screen:** DevTools → Network → the `ask` request → **Response**.
-- **Point at:** `answer`, `outcome: "ANSWERED"`, `references: [{document, page}]`, and `decisionsUsed` (the same three results).
+- **Screen:** DevTools → Network → the `stream` request (`/api/ask/stream`) → **EventStream** (or **Response**).
+- **Point at:** the `answer` events, each holding the answer so far, then `done` with `answer`, `outcome: "ANSWERED"`, `references: [{number, document, page, url}]`, and `decisionsUsed` (the same three results).
 - **Say:** "The API returns the decisions with the answer, which is how the page can show 'How this was decided'."
 
 ### 3.5 Contrast: a missing fact (10:45 – 11:15)

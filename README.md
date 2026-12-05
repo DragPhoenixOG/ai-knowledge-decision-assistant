@@ -20,8 +20,7 @@ their results back to the LLM to explain.
 | [`docs/isolation-tests.md`](docs/isolation-tests.md) | Multi-tenant isolation tests and their results |
 | [`docs/error-handling.md`](docs/error-handling.md) | Every error code, how to trigger it, which test covers it |
 | [`docs/demo-script.md`](docs/demo-script.md) | Timed outline for the demo video |
-| [`test-data/`](test-data/README.md) | Two demo organizations, their PDFs, 19 test questions |
-| [`PROGRESS.md`](PROGRESS.md) | What each build phase delivered and how it was verified |
+| [`test-data/`](test-data/README.md) | Three fictional organizations and their PDFs, two demo logins, 19 test questions |
 
 ---
 
@@ -242,7 +241,7 @@ for asking and uploading, and the data model.
 | `/dashboard/knowledge-base` | yes | Upload PDFs by drag-and-drop or file picker (several at once, with progress and a processing state). The list shows status, pages, size, upload time and failure reasons. Delete with confirmation. A "3/10 documents" indicator shows the limit |
 | `/dashboard/assistant` | yes | The public link (copy and open), the `<script>` and `<iframe>` embed snippets, and token regeneration |
 | `/dashboard/usage` | yes | Totals and answer rate, a 14-day chart, and the latest 20 questions with outcome, sources and answer |
-| `/assistant/{token}` | no | The public chat page. Answers show source chips ("Scholarship_Rules.pdf — Page 2"), a neutral "not in the documents" style, and a collapsible "How this was decided" list of rule results |
+| `/assistant/{token}` | no | The public chat page. Answers appear as they are written, with numbered citations ([1]) and a Sources list ("Scholarship Rules · p. 2") whose links open the cited page, a neutral "not in the documents" style, and a collapsible "How this was decided" list of rule results |
 
 **Embed widget** (`embed-widget/widget.js`, served by the backend at `/widget.js`):
 
@@ -913,7 +912,7 @@ curl -X POST localhost:8080/api/ask -H 'Content-Type: application/json' \
 | Decisions | **Per-organization rule parameters** (thresholds, weights, keyword lists) stored as data and edited in the dashboard, with versioning and an audit of which rule version decided each answer; a rules test harness per organization |
 | Quality | An evaluation set (like `test-data/test-questions.json`) run against the real model in CI; feedback buttons in the widget; a reranker; streaming for the Claude `InvokeModel` provider |
 | Security | httpOnly session cookies with CSRF protection instead of `localStorage`; multiple users per organization with roles; password reset, email verification, MFA; token expiry or scoped tokens; secrets in AWS Secrets Manager; data-retention and PII-redaction policy for `qa_log` |
-| Operations | Structured logs and tracing (OpenTelemetry) across the pipeline stages; metrics for latency, Bedrock errors and the not-found rate; alerting; a container image and IaC for deployment (deliberately not built here, since the agreed setup has no containers); a paid Neon plan or its pooler for higher connection counts |
+| Operations | Structured logs and tracing (OpenTelemetry) across the pipeline stages; metrics for latency, Bedrock errors and the not-found rate; alerting; a container image and IaC for deployment (this MVP runs locally against Neon); a paid Neon plan or its pooler for higher connection counts |
 
 ---
 

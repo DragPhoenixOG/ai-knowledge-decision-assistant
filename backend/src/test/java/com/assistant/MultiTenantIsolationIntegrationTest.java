@@ -60,7 +60,7 @@ import org.springframework.web.servlet.mvc.method.RequestMappingInfo;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 
 /**
- * Phase 11: multi-tenant isolation, end to end through the HTTP API. Two organizations with
+ * Multi-tenant isolation, end to end through the HTTP API. Two organizations with
  * knowledge bases from different domains: Acme University (org A: attendance and scholarship
  * rules) and Globex Corporation (org B: HR leave and remote-work policies).
  *

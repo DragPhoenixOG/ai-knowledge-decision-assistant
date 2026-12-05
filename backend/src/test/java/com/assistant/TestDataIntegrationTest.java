@@ -46,7 +46,7 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 
 /**
- * Phase 12: the committed test data, end to end. Uploads the real PDFs from test-data/org-a
+ * The committed test data, end to end. Uploads the real PDFs from test-data/org-a
  * and test-data/org-b into two fresh organizations and asks every question in
  * test-data/test-questions.json.
  *
