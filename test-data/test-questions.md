@@ -1,44 +1,54 @@
 # Test questions
 
-Nineteen questions for the two demo organizations. Each one names the organization whose
+Thirty-four questions for three demo organizations. Each one names the organization whose
 assistant it is asked to, what kind of question it is, and what should happen: the outcome, the
 pages a good answer cites, which System 1 decisions run (with their values), and what the answer
 should say.
+
+Vicky's Restro (org D) comes first and is the main demo organization: a restaurant chain with 10
+PDFs of 10 pages each, one at the document count limit
+(`app.knowledge-base.max-documents`), with content sized like a real business rather than the
+2–5 page documents in org A/B. Acme and Globex are the original two demo organizations and keep
+their own fully-worked multi-condition decision examples (the Merit Scholarship rules), which a
+restaurant has no equivalent of.
 
 The same questions, with the same IDs, are in [`test-questions.json`](test-questions.json). Two
 things read that file:
 
 - `node scripts/demo-data.mjs ask` asks them against a running backend and compares each
   response with the expectations below (see [README.md](README.md)).
-- `TestDataIntegrationTest` asks all nineteen in the automated test suite, with the offline fakes
-  instead of Bedrock (see [What the automated test checks](#what-the-automated-test-checks)).
+- `TestDataIntegrationTest` asks all thirty-four in the automated test suite, with the offline
+  fakes instead of Bedrock (see [What the automated test checks](#what-the-automated-test-checks)).
 
 | Organization | Folder | Dashboard login |
 |---|---|---|
+| **Vicky's Restro** (D) — main demo | [`org-d/`](org-d/) | `manager@vickys-restro.test` / `vickys-demo-2026` |
 | **Acme University** (A) | [`org-a/`](org-a/README.md) | `admin@acme-university.test` / `acme-demo-2026` |
 | **Globex Corporation** (B) | [`org-b/`](org-b/README.md) | `people@globex-corp.test` / `globex-demo-2026` |
 
-The logins are demo-only and protect nothing. A third organization, Vicky's Restro (org D), has
-its own question list further down; it is reference data only and isn't part of the nineteen
-questions above or the automated flow described below.
+The logins are demo-only and protect nothing. Ash Hospitality (org C) is a fourth organization
+with its own PDFs; its questions (C1–C11) live only in `LocalEmbeddingRetrievalIntegrationTest`,
+not in `test-questions.json` or here, so it is not part of the thirty-four.
 
 ## Coverage
 
 | Category the brief asks for | Questions |
 |---|---|
-| Direct information | A1, A2, B1, B4 |
-| Policy | A3, B2, B6 |
-| Procedural | A4, B3, B5 |
+| Direct information | D1, D2, D7, D8, D11, D15, A1, A2, B1, B4 |
+| Policy | D3, D5, D6, D10, D12, A3, B2, B6 |
+| Procedural | D4, A4, B3, B5 |
 | Multi-condition decision (at least 2) | A5, A6, A8, A9 |
 | Several structured decisions in one question (at least 1) | A7 (BOOLEAN + CHOICE + SCORE); A5, A6, A8 and A9 also use two |
-| Comparison | A10 |
-| Not in the knowledge base (at least 1) | A11, A12, B7 |
+| Comparison | D9, A10 |
+| Not in the knowledge base (at least 1) | D13, D14, A11, A12, B7 |
 
 How to read the **Decisions** lines:
 
-- `merit_eligibility` is BOOLEAN.
-- `policy_category` is CHOICE (ACADEMIC, FINANCIAL, DISCIPLINARY or GENERAL).
-- `scholarship_strength` is SCORE (0–100).
+- `merit_eligibility` is BOOLEAN. Specific to Acme's Merit Scholarship rules; no other
+  organization's documents define anything for it to decide.
+- `policy_category` is CHOICE (ACADEMIC, FINANCIAL, DISCIPLINARY or GENERAL). Generic: it runs for
+  any organization's policy questions, keyed only on the question's topic words.
+- `scholarship_strength` is SCORE (0–100). Also specific to Acme.
 
 The rules compute these values, never the model; the README explains how in *System 1 decisions*.
 "None" means the decomposition should request no decision.
@@ -47,6 +57,180 @@ The LLM decides which decisions to request by following the catalog. Its instruc
 request `policy_category` "for policy questions and eligibility questions". So the values are
 fixed, but whether a borderline question (a procedural one, say) also gets a `policy_category`
 can vary between runs. That isn't a failure.
+
+---
+
+## Vicky's Restro (org D) — main demo organization
+
+A restaurant chain. There is no `merit_eligibility` or `scholarship_strength` decision here —
+those are specific to Acme's scholarships — so the only System 1 decision a restaurant question
+can trigger is `policy_category`, and it lands on FINANCIAL, DISCIPLINARY or GENERAL depending on
+the question's wording, never ACADEMIC (nothing here is about grades, exams or attendance).
+
+### D1 · Direct information
+
+> How much does the Butter Chicken cost?
+
+- **Outcome:** ANSWERED
+- **Cites:** Menu_and_Pricing.pdf, page 4
+- **Decisions:** none
+- **A good answer:** Rs. 420.
+
+### D2 · Direct information
+
+> What is the delivery fee, and when is delivery free?
+
+- **Outcome:** ANSWERED
+- **Cites:** Delivery_and_Takeaway_Policy.pdf, page 2
+- **Decisions:** none
+- **A good answer:** Rs. 40 on orders under Rs. 1,000; free at Rs. 1,000 or more.
+
+### D3 · Policy
+
+> What is the food allergy policy?
+
+- **Outcome:** ANSWERED
+- **Cites:** Allergen_and_Dietary_Information.pdf, page 2 (page 5 for nut-free preparation)
+- **Decisions:** `policy_category` = GENERAL ("allergy" isn't a financial, disciplinary or academic topic)
+- **A good answer:**
+  - Tell the server before ordering, not after the food arrives; the kitchen is not an
+    allergen-free environment, even for dishes labelled GF or VG.
+  - A severe allergy (one that has caused anaphylaxis) should ask about the nut-free prep option.
+
+### D4 · Procedural
+
+> How do I book a table for a group of 10?
+
+- **Outcome:** ANSWERED
+- **Cites:** Reservation_and_Seating_Policy.pdf, pages 1 and 4; Menu_and_Pricing.pdf page 9
+- **Decisions:** none
+- **A good answer:**
+  - Book through the app or by phone, up to 30 days ahead.
+  - A party of 8 or more needs a Rs. 500 deposit, deducted from the final bill.
+  - A party of 10 or more must also pre-order from the menu at least 24 hours ahead.
+
+### D5 · Policy
+
+> What is the refund policy for a billing error?
+
+- **Outcome:** ANSWERED
+- **Cites:** Refund_and_Complaint_Policy.pdf, pages 4 and 7
+- **Decisions:** `policy_category` = FINANCIAL (`refund` is a financial topic)
+- **A good answer:**
+  - A billing complaint is checked against the till record first; the guest isn't asked to prove it.
+  - Refunds are approved by a Shift Manager up to Rs. 1,000, a Branch Manager up to Rs. 5,000, and
+    an Area Manager above that.
+
+### D6 · Policy
+
+> What is the policy on staff harassment?
+
+- **Outcome:** ANSWERED
+- **Cites:** Refund_and_Complaint_Policy.pdf, page 8, or Staff_Handbook.pdf, pages 6 and 7 — both
+  documents cover staff harassment and cross-reference each other
+- **Decisions:** `policy_category` = DISCIPLINARY (`harassment` is a disciplinary topic, checked
+  first, same as B6)
+- **A good answer:**
+  - Escalated to HR within 24 hours, independently of the branch's own management chain.
+  - A confirmed finding can skip straight to suspension or termination, rather than starting at a
+    verbal warning.
+
+### D7 · Direct information
+
+> What temperature must the fridge be kept at?
+
+- **Outcome:** ANSWERED
+- **Cites:** Health_and_Hygiene_Standards.pdf, page 2
+- **Decisions:** none
+- **A good answer:** 5°C or below.
+
+### D8 · Direct information
+
+> How many loyalty points do I earn per 100 rupees spent, and how do I redeem them?
+
+- **Outcome:** ANSWERED
+- **Cites:** Loyalty_Program_and_Promotions.pdf, pages 2 and 4
+- **Decisions:** none
+- **A good answer:** 1 point per Rs. 100 spent; 100 points redeem for a Rs. 100 discount, in
+  multiples of 100.
+
+### D9 · Comparison
+
+> What's the difference between ordering delivery and ordering takeaway?
+
+- **Outcome:** ANSWERED
+- **Cites:** Delivery_and_Takeaway_Policy.pdf, pages 2 and 5
+- **Decisions:** none
+- **A good answer:**
+
+  | | Delivery | Takeaway |
+  |---|---|---|
+  | Fee | Rs. 40, free above Rs. 1,000 | none |
+  | Discount | none | 10% off the food total |
+  | Typical time | ~45 minutes | collected by the guest |
+  | Combos | not available | available |
+
+### D10 · Policy
+
+> What is the complaint policy for unresolved food quality issues?
+
+- **Outcome:** ANSWERED
+- **Cites:** Refund_and_Complaint_Policy.pdf, pages 2, 3 and 10
+- **Decisions:** `policy_category` = GENERAL ("complaint" matches no financial, disciplinary or
+  academic keyword)
+- **A good answer:** a complaint is acknowledged within 24 hours and the branch aims to resolve it
+  within 48 hours; three or more complaints about the same branch in 60 days are escalated
+  directly to the Area Manager.
+
+### D11 · Direct information
+
+> What are the restaurant's opening hours on weekdays?
+
+- **Outcome:** ANSWERED
+- **Cites:** Opening_Hours_and_Holiday_Schedule.pdf, page 1
+- **Decisions:** none
+- **A good answer:** 11:00 am to 11:00 pm, Monday to Thursday (11:00 am to midnight Friday to
+  Sunday).
+
+### D12 · Policy
+
+> What is the local sourcing policy for ingredients?
+
+- **Outcome:** ANSWERED
+- **Cites:** Supplier_and_Procurement_Policy.pdf, page 3
+- **Decisions:** `policy_category` = GENERAL ("sourcing" and "supplier" match no financial,
+  disciplinary or academic keyword)
+- **A good answer:** at least 30% of fresh produce, by purchase value, comes from farms within
+  100 km of the branch they supply, checked against invoices.
+
+### D13 · Not in the knowledge base (another organization's topic)
+
+> What is the minimum GPA for the Merit Scholarship?
+
+- **Outcome:** NOT_IN_KNOWLEDGE_BASE
+- **Cites:** nothing
+- **Decisions:** none
+- **What this shows:** Acme's scholarship rules are invisible to Vicky's Restro's assistant, the
+  same isolation A11/B7 show between the other organizations.
+
+### D14 · Not in the knowledge base
+
+> Do you offer valet parking?
+
+- **Outcome:** NOT_IN_KNOWLEDGE_BASE
+- **Cites:** nothing
+- **Decisions:** none
+- **A good answer:** "I couldn't find the answer to that in Vicky's Restro's documents…"
+
+### D15 · Direct information
+
+> How many hours' notice must a supplier give for a food recall?
+
+- **Outcome:** ANSWERED
+- **Cites:** Supplier_and_Procurement_Policy.pdf, page 8
+- **Decisions:** none
+- **A good answer:** within 2 hours of the recall being issued; affected stock is pulled from
+  every branch that received it immediately.
 
 ---
 
@@ -293,196 +477,11 @@ can vary between runs. That isn't a failure.
 
 ---
 
-## Vicky's Restro (org D)
-
-A fourth organization, a restaurant chain, with 10 PDFs of 10 pages each — one at the document
-count limit (`app.knowledge-base.max-documents`) with realistically sized policies, rather than
-the small 2–5 page documents in org A/B/C.
-
-Unlike Acme and Globex, these fifteen questions (D1–D15) are **not** in
-[`test-questions.json`](test-questions.json), so they are not asked by
-`node scripts/demo-data.mjs ask` or checked by `TestDataIntegrationTest`. They are reference data
-for manual testing against a running backend (register an organization by hand and upload
-`org-d/`'s PDFs), the same way Ash Hospitality's C1–C11 live only in
-`LocalEmbeddingRetrievalIntegrationTest` rather than in this file's automated flow. The same
-questions, in the machine-readable shape used by `test-questions.json`, are in
-[`org-d/questions.json`](org-d/questions.json), kept separate so nothing picks it up by accident.
-
-There is no `merit_eligibility` or `scholarship_strength` decision here — those are specific to
-Acme's scholarships — so the only System 1 decision a restaurant question can trigger is
-`policy_category`, and it lands on FINANCIAL, DISCIPLINARY or GENERAL depending on the question's
-wording, never ACADEMIC.
-
-### D1 · Direct information
-
-> How much does the Butter Chicken cost?
-
-- **Outcome:** ANSWERED
-- **Cites:** Menu_and_Pricing.pdf, page 4
-- **Decisions:** none
-- **A good answer:** Rs. 420.
-
-### D2 · Direct information
-
-> What is the delivery fee, and when is delivery free?
-
-- **Outcome:** ANSWERED
-- **Cites:** Delivery_and_Takeaway_Policy.pdf, page 2
-- **Decisions:** none
-- **A good answer:** Rs. 40 on orders under Rs. 1,000; free at Rs. 1,000 or more.
-
-### D3 · Policy
-
-> What should I do if I have a severe food allergy?
-
-- **Outcome:** ANSWERED
-- **Cites:** Allergen_and_Dietary_Information.pdf, page 2 (page 5 for nut-free preparation)
-- **Decisions:** `policy_category` = GENERAL ("allergy" isn't a financial, disciplinary or academic topic)
-- **A good answer:**
-  - Tell the server before ordering, not after the food arrives; the kitchen is not an
-    allergen-free environment, even for dishes labelled GF or VG.
-  - A severe allergy (one that has caused anaphylaxis) should ask about the nut-free prep option.
-
-### D4 · Procedural
-
-> How do I book a table for a group of 10?
-
-- **Outcome:** ANSWERED
-- **Cites:** Reservation_and_Seating_Policy.pdf, pages 1 and 4; Menu_and_Pricing.pdf page 9
-- **Decisions:** none
-- **A good answer:**
-  - Book through the app or by phone, up to 30 days ahead.
-  - A party of 8 or more needs a Rs. 500 deposit, deducted from the final bill.
-  - A party of 10 or more must also pre-order from the menu at least 24 hours ahead.
-
-### D5 · Procedural
-
-> How do I get a refund for a billing error?
-
-- **Outcome:** ANSWERED
-- **Cites:** Refund_and_Complaint_Policy.pdf, pages 4 and 7
-- **Decisions:** `policy_category` = FINANCIAL (`refund` is a financial topic)
-- **A good answer:**
-  - A billing complaint is checked against the till record first; the guest isn't asked to prove it.
-  - Refunds are approved by a Shift Manager up to Rs. 1,000, a Branch Manager up to Rs. 5,000, and
-    an Area Manager above that.
-
-### D6 · Policy
-
-> What happens if a staff member is accused of harassment?
-
-- **Outcome:** ANSWERED
-- **Cites:** Staff_Handbook.pdf, pages 6 and 7
-- **Decisions:** `policy_category` = DISCIPLINARY (`harassment` is a disciplinary topic, checked
-  first, same as B6)
-- **A good answer:**
-  - Escalated to HR within 24 hours, independently of the branch's own management chain.
-  - A confirmed finding can skip straight to suspension or termination, rather than starting at a
-    verbal warning.
-
-### D7 · Direct information
-
-> What temperature must the fridge be kept at?
-
-- **Outcome:** ANSWERED
-- **Cites:** Health_and_Hygiene_Standards.pdf, page 2
-- **Decisions:** none
-- **A good answer:** 5°C or below.
-
-### D8 · Direct information
-
-> How many loyalty points do I earn per 100 rupees spent, and how do I redeem them?
-
-- **Outcome:** ANSWERED
-- **Cites:** Loyalty_Program_and_Promotions.pdf, pages 2 and 4
-- **Decisions:** none
-- **A good answer:** 1 point per Rs. 100 spent; 100 points redeem for a Rs. 100 discount, in
-  multiples of 100.
-
-### D9 · Comparison
-
-> What's the difference between ordering delivery and ordering takeaway?
-
-- **Outcome:** ANSWERED
-- **Cites:** Delivery_and_Takeaway_Policy.pdf, pages 2 and 5
-- **Decisions:** none
-- **A good answer:**
-
-  | | Delivery | Takeaway |
-  |---|---|---|
-  | Fee | Rs. 40, free above Rs. 1,000 | none |
-  | Discount | none | 10% off the food total |
-  | Typical time | ~45 minutes | collected by the guest |
-  | Combos | not available | available |
-
-### D10 · Procedural
-
-> How do I escalate a complaint about food quality that the branch hasn't resolved?
-
-- **Outcome:** ANSWERED
-- **Cites:** Refund_and_Complaint_Policy.pdf, pages 2, 3 and 10
-- **Decisions:** `policy_category` = GENERAL ("food quality" matches no financial, disciplinary or
-  academic keyword)
-- **A good answer:** a complaint is acknowledged within 24 hours and the branch aims to resolve it
-  within 48 hours; three or more complaints about the same branch in 60 days are escalated
-  directly to the Area Manager.
-
-### D11 · Direct information
-
-> What are the restaurant's opening hours on weekdays?
-
-- **Outcome:** ANSWERED
-- **Cites:** Opening_Hours_and_Holiday_Schedule.pdf, page 1
-- **Decisions:** none
-- **A good answer:** 11:00 am to 11:00 pm, Monday to Thursday (11:00 am to midnight Friday to
-  Sunday).
-
-### D12 · Policy
-
-> What is the local sourcing policy for ingredients?
-
-- **Outcome:** ANSWERED
-- **Cites:** Supplier_and_Procurement_Policy.pdf, page 3
-- **Decisions:** `policy_category` = GENERAL ("sourcing" and "supplier" match no financial,
-  disciplinary or academic keyword)
-- **A good answer:** at least 30% of fresh produce, by purchase value, comes from farms within
-  100 km of the branch they supply, checked against invoices.
-
-### D13 · Not in the knowledge base (another organization's topic)
-
-> What is the minimum GPA for the Merit Scholarship?
-
-- **Outcome:** NOT_IN_KNOWLEDGE_BASE
-- **Cites:** nothing
-- **Decisions:** none
-- **What this shows:** Acme's scholarship rules are invisible to Vicky's Restro's assistant, the
-  same isolation A11/B7/C8 show between the other organizations.
-
-### D14 · Not in the knowledge base
-
-> Do you offer valet parking?
-
-- **Outcome:** NOT_IN_KNOWLEDGE_BASE
-- **Cites:** nothing
-- **Decisions:** none
-- **A good answer:** "I couldn't find the answer to that in Vicky's Restro's documents…"
-
-### D15 · Direct information
-
-> How many hours' notice must a supplier give for a food recall?
-
-- **Outcome:** ANSWERED
-- **Cites:** Supplier_and_Procurement_Policy.pdf, page 8
-- **Decisions:** none
-- **A good answer:** within 2 hours of the recall being issued; affected stock is pulled from
-  every branch that received it immediately.
-
----
-
 ## What the automated test checks
 
-`TestDataIntegrationTest` uploads both document sets (10 pages and 8 pages) into two fresh
-organizations and asks all nineteen questions. It uses the offline fakes instead of Bedrock:
+`TestDataIntegrationTest` uploads all three document sets (10, 10 and 8 PDFs respectively) into
+three fresh organizations and asks all thirty-four questions. It uses the offline fakes instead
+of Bedrock:
 
 - a bag-of-words stand-in for Titan embeddings;
 - a regular-expression stand-in for Claude, which pulls facts out of the question and quotes an excerpt instead of writing an answer.
@@ -494,14 +493,17 @@ Only what is deterministic under the fakes is checked:
   - references only name the asking organization's documents, with valid page numbers;
   - every excerpt the "LLM" saw belongs to that organization;
   - a "not in the knowledge base" response carries no references and no decisions.
-- A5–A9 produce exactly the decision values above. The facts come from the fake, but the values come from the real rules.
-- A12 and B7 are not found.
+- D3, D5, D6, D10, D12 and A3, A5, A6, A7, A8, A9, B2 produce exactly the decision values above.
+  The facts come from the fake, but the values come from the real rules.
+- A12, B7, D13 and D14 are not found.
 
 The model's wording is not checked here; that needs the real model, so use `scripts/demo-data.mjs ask`.
 
 ## Running with the offline fakes
 
-`./mvnw spring-boot:test-run` runs the app with the offline fakes. Against it, `scripts/demo-data.mjs ask` shows 16/19 as expected. The three that differ are artifacts of the bag-of-words embedder, not of the data:
+`./mvnw spring-boot:test-run` runs the app with the offline fakes. Against it,
+`scripts/demo-data.mjs ask` shows 31/34 as expected. The three that differ are artifacts of the
+bag-of-words embedder, not of the data:
 
 - **A11:** "annual leave" shares words with Acme's leave-of-absence page, and the fake "LLM" never says "not found".
 - **B4:** "work" pulls in the Remote Work Policy.

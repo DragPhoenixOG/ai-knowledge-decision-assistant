@@ -21,7 +21,7 @@ their results back to the LLM to explain.
 | [`docs/isolation-tests.md`](docs/isolation-tests.md) | Multi-tenant isolation tests and their results |
 | [`docs/error-handling.md`](docs/error-handling.md) | Every error code, how to trigger it, which test covers it |
 | [`docs/demo-script.md`](docs/demo-script.md) | Timed outline for the demo video |
-| [`test-data/`](test-data/README.md) | Four fictional organizations and their PDFs, two demo logins, 19 test questions (plus Ash Hospitality's and Vicky's Restro's, kept as reference data) |
+| [`test-data/`](test-data/README.md) | Four fictional organizations and their PDFs, three demo logins (Vicky's Restro first), 34 test questions (plus Ash Hospitality's, kept as reference data) |
 
 ---
 
@@ -117,8 +117,9 @@ load the test data from the repository root:
 node scripts/demo-data.mjs setup
 ```
 
-This creates **Acme University** and **Globex Corporation**, uploads their PDFs, and prints their
-logins and assistant URLs. `node scripts/demo-data.mjs ask` then asks the 19 test questions and
+This creates **Vicky's Restro** (the main demo organization), **Acme University** and **Globex
+Corporation**, uploads their PDFs, and prints their logins and assistant URLs.
+`node scripts/demo-data.mjs ask` then asks the 34 test questions and
 compares each response with its expected result; see [`test-data/`](test-data/README.md).
 
 To build the frontend for production:
@@ -183,7 +184,7 @@ Highlights:
 | `DecisionOrchestratorTest` | The three decisions run on separate threads, are independent, and finish in milliseconds; a failing rule only affects its own decision |
 | `AskPipelineIntegrationTest` | The 9-step pipeline end to end, with the LLM's and the rules' output stored separately in `qa_log` |
 | `MultiTenantIsolationIntegrationTest` | Six isolation attacks, each failing as it should ([details](docs/isolation-tests.md)) |
-| `TestDataIntegrationTest` | The real test PDFs: page numbers survive extraction, all 19 questions stay inside their organization, and decision values match |
+| `TestDataIntegrationTest` | The real test PDFs: page numbers survive extraction, all 34 questions stay inside their organization, and decision values match |
 | `ErrorHandlingChecklistIntegrationTest`, `BedrockFaultsIntegrationTest` | Every failure mode returns a clean `{"error","message"}` |
 
 ---
@@ -765,7 +766,7 @@ Full method and results are in [**`docs/isolation-tests.md`**](docs/isolation-te
 
 All six pass. They fail if the organization filter is removed from the retrieval SQL or from
 the document lookup; that was verified by mutation. `TestDataIntegrationTest` adds the same
-check for all 19 test questions.
+check for all 34 test questions.
 
 ### Assistant tokens
 
@@ -928,7 +929,7 @@ Embeddings v2, Claude) · Easy Rules 4.1 · React 19 · TypeScript · Vite 7 · 
 backend/        Spring Boot API (packages above), Flyway migrations, prompts, tests
 frontend/       React dashboard and public assistant page
 embed-widget/   widget.js, its README, and a demo external page
-test-data/      two demo organizations, their PDFs and sources, 19 test questions
+test-data/      demo organizations (Vicky's Restro first), their PDFs and sources, 34 test questions
 scripts/        demo-data.mjs (load data, ask questions), error-checklist.sh
 docs/           architecture, isolation tests, error handling, demo script
 ```

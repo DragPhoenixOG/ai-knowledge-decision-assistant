@@ -36,8 +36,8 @@ import org.springframework.test.context.DynamicPropertySource;
 
 /**
  * Retrieval quality with the real local embedding model ({@code EMBEDDING_PROVIDER=local}) on the
- * committed test data: the three organizations' PDFs (org-a, org-b, org-c) and their questions.
- * Only the LLM is faked; embeddings and the hybrid search are real.
+ * committed test data: the four organizations' PDFs (org-a, org-b, org-c, org-d) and their
+ * questions. Only the LLM is faked; embeddings and the hybrid search are real.
  *
  * <p>Checks that every answerable question's best chunk comes from the right document and
  * scores above the model's default "not in the knowledge base" threshold (0.35), which uncovered
@@ -75,9 +75,11 @@ class LocalEmbeddingRetrievalIntegrationTest {
      * Not covered, but scoring above 0.35, so they reach the LLM, whose "not in the knowledge base"
      * reply covers them (see test-data/test-questions.md). A11: Acme's leave-of-absence page is
      * close to a question about employees' annual leave (0.59). B7 (0.38) and C8, a casino (0.39),
-     * are near misses: the price of a threshold low enough for vaguely worded questions.
+     * are near misses: the price of a threshold low enough for vaguely worded questions. D13 (0.37),
+     * asked about a scholarship Vicky's Restro doesn't offer, and D14 (0.41), valet parking, which
+     * reads close to the reservation and seating pages, are near misses too.
      */
-    private static final List<String> LEFT_TO_THE_LLM = List.of("A11", "B7", "C8");
+    private static final List<String> LEFT_TO_THE_LLM = List.of("A11", "B7", "C8", "D13", "D14");
 
     record Question(String id, String folder, String text, List<String> documents) {
     }
@@ -110,7 +112,7 @@ class LocalEmbeddingRetrievalIntegrationTest {
     @BeforeAll
     void loadAllThreeOrganizations() throws IOException {
         assertThat(embeddingClient).isInstanceOf(LocalEmbeddingClient.class);
-        for (String folder : List.of("org-a", "org-b", "org-c")) {
+        for (String folder : List.of("org-a", "org-b", "org-c", "org-d")) {
             UUID id = auth.register(new RegisterRequest("Local embeddings " + folder,
                 "local-embeddings-" + UUID.randomUUID() + "@example.test", "a-long-test-password")).organization().id();
             orgs.put(folder, id);
