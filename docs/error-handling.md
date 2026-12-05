@@ -59,6 +59,7 @@ Also in the same shape:
 | Invalid registration fields | 400 | `VALIDATION_FAILED` (message lists each field) |
 | Another organization's document (or one that doesn't exist) | 404 | `DOCUMENT_NOT_FOUND` (the two are indistinguishable) |
 | Document ID that is not a UUID | 400 | `INVALID_PARAMETER` |
+| Usage `questions` filter that isn't `ALL`, `ANSWERED` or `UNANSWERED`, or a `limit` outside 1–100 | 400 | `INVALID_PARAMETER` |
 | JSON sent to the upload endpoint | 415 | `UNSUPPORTED_MEDIA_TYPE` |
 | Unknown endpoint under `/api/auth`, `/api/public` | 404 | `NOT_FOUND` |
 | Any other path outside the API's routes | 401 | `UNAUTHORIZED` (denied by default) |

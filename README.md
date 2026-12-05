@@ -243,7 +243,7 @@ classes, methods and constants.
 | `/register`, `/login` | no | Organization sign-up and log-in |
 | `/dashboard/knowledge-base` | yes | Upload PDFs by drag-and-drop or file picker (several at once, with progress and a processing state). The list shows status, pages, size, upload time and failure reasons. Delete with confirmation. A "3/10 documents" indicator shows the limit |
 | `/dashboard/assistant` | yes | The public link (copy and open), the `<script>` and `<iframe>` embed snippets, and token regeneration |
-| `/dashboard/usage` | yes | Totals and answer rate, a 14-day chart, and the latest 20 questions with outcome, sources and answer |
+| `/dashboard/usage` | yes | Totals and answer rate, a 14-day chart, and the latest questions with outcome, sources and answer. The questions can be filtered to **Couldn't answer** (not in the documents, or an AI error) or **Answered**, and "Show more" lists up to 100 |
 | `/assistant/{token}` | no | The public chat page. Answers appear as they are written, with numbered citations ([1]) and a Sources list ("Scholarship Rules · p. 2") whose links open the cited page, a neutral "not in the documents" style, and a collapsible "How this was decided" list of rule results |
 
 **Embed widget** (`embed-widget/widget.js`, served by the backend at `/widget.js`):
@@ -841,7 +841,7 @@ Errors always use one shape: `{"error": "CODE", "message": "human-readable"}`.
 | `GET` | `/api/dashboard/assistant` | JWT | Assistant token, public URL, `<script>` and `<iframe>` embed code |
 | `POST` | `/api/dashboard/assistant/regenerate` | JWT | Rotate the token; the old one stops working immediately |
 | `POST` | `/api/dashboard/retrieval/preview` | JWT | `{"question"}` → the chunks retrieval would use, with every score (no LLM call) |
-| `GET` | `/api/dashboard/usage` | JWT | Asked / answered / couldn't-answer counts, a 14-day series (UTC), the latest 20 questions |
+| `GET` | `/api/dashboard/usage` | JWT | Asked / answered / couldn't-answer counts, a 14-day series (UTC), and the latest questions. Optional `?questions=ALL\|ANSWERED\|UNANSWERED` (default `ALL`) and `limit` (1–100, default 20) filter the list only |
 | `POST` | `/api/ask` | assistant token | `{"assistantToken","question","history"?}` → `{answer, outcome, references, decisionsUsed}`; `history` is `[{"question","answer"}]`, oldest first |
 | `POST` | `/api/ask/stream` | assistant token | The same request; the answer as server-sent events while it is written: `answer` (the text so far), then `done` (the `/api/ask` response) or `error`. See [Streaming the answer](#streaming-the-answer) |
 | `GET` | `/api/public/assistants/{token}` | assistant token | The organization's display name, for the widget and public page |
