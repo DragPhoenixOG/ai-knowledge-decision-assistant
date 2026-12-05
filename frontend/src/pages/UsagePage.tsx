@@ -1,14 +1,42 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { api } from '../api/client'
-import type { Usage } from '../api/types'
+import type { QuestionFilter, Usage } from '../api/types'
 import { RefreshIcon } from '../components/icons'
 import { Alert, Badge, Button, Card, PageHeader, PageLoading, cx } from '../components/ui'
 import { formatDateTime, formatDay, formatRelative, percent } from '../lib/format'
 import { useResource } from '../lib/useResource'
 
+const PAGE = 20
+const MAX_QUESTIONS = 100
+
 export function UsagePage() {
-  const usage = useResource((signal) => api.usage(signal))
+  const [list, setList] = useState<{ filter: QuestionFilter; limit: number }>({ filter: 'ALL', limit: PAGE })
+  const usage = useResource((signal) => api.usage(signal, list.filter, list.limit))
+
+  // A new filter or "Show more" refetches quietly: the page stays, only the list shows it's updating.
+  const [listLoading, setListLoading] = useState(false)
+  const firstRender = useRef(true)
+  const latest = useRef(0)
+  useEffect(() => {
+    if (firstRender.current) {
+      firstRender.current = false
+      return
+    }
+    const call = ++latest.current
+    setListLoading(true)
+    void usage.reload(true).finally(() => {
+      if (call === latest.current) setListLoading(false)
+    })
+  }, [list])
+
+  const questions: QuestionListControls = {
+    filter: list.filter,
+    loading: listLoading,
+    setFilter: (filter) => setList({ filter, limit: PAGE }),
+    showMore: () => setList((l) => ({ ...l, limit: Math.min(l.limit + PAGE, MAX_QUESTIONS) })),
+    atMax: list.limit >= MAX_QUESTIONS,
+  }
 
   return (
     <>
@@ -30,14 +58,27 @@ export function UsagePage() {
           {usage.error}
         </Alert>
       ) : (
-        <UsageView usage={usage.data} />
+        <UsageView usage={usage.data} questions={questions} />
       )}
     </>
   )
 }
 
-function UsageView({ usage }: { usage: Usage }) {
+interface QuestionListControls {
+  filter: QuestionFilter
+  loading: boolean
+  setFilter: (filter: QuestionFilter) => void
+  showMore: () => void
+  /** The list is as long as the API allows. */
+  atMax: boolean
+}
+
+function UsageView({ usage, questions }: { usage: Usage; questions: QuestionListControls }) {
   const { totals } = usage
+  const reviewUnanswered = () => {
+    questions.setFilter('UNANSWERED')
+    document.getElementById('questions')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
   return (
     <div className="space-y-6">
       <dl className="grid gap-4 sm:grid-cols-3">
@@ -45,7 +86,13 @@ function UsageView({ usage }: { usage: Usage }) {
         <StatTile label="Answered" value={totals.answered}
           detail={`${percent(totals.answered, totals.questionsAsked)} of questions`} />
         <StatTile label="Couldn't answer" value={totals.unableToAnswer}
-          detail="Not in your documents, or the AI service was unavailable" />
+          detail="Not in your documents, or the AI service was unavailable"
+          action={totals.unableToAnswer > 0 && (
+            <button type="button" onClick={reviewUnanswered}
+              className="text-xs font-medium text-indigo-600 hover:text-indigo-500">
+              Review these questions →
+            </button>
+          )} />
       </dl>
 
       {totals.questionsAsked === 0 ? (
@@ -58,19 +105,20 @@ function UsageView({ usage }: { usage: Usage }) {
       ) : (
         <>
           <DailyChart days={usage.days} />
-          <RecentQuestions items={usage.recentQuestions} />
+          <RecentQuestions usage={usage} controls={questions} />
         </>
       )}
     </div>
   )
 }
 
-function StatTile({ label, value, detail }: { label: string; value: number; detail?: string }) {
+function StatTile({ label, value, detail, action }: { label: string; value: number; detail?: string; action?: ReactNode }) {
   return (
     <div className="rounded-xl bg-white px-5 py-4 shadow-sm ring-1 ring-slate-200">
       <dt className="text-sm font-medium text-slate-600">{label}</dt>
       <dd className="mt-1 text-3xl font-semibold tabular-nums tracking-tight text-slate-900">{value.toLocaleString()}</dd>
       {detail && <dd className="mt-1 text-xs text-slate-500">{detail}</dd>}
+      {action && <dd className="mt-2">{action}</dd>}
     </div>
   )
 }
@@ -198,45 +246,125 @@ const OUTCOMES = {
   FAILED: { tone: 'red', label: 'Error' },
 } as const
 
-function RecentQuestions({ items }: { items: Usage['recentQuestions'] }) {
-  const unanswered = items.filter((q) => q.outcome === 'NOT_IN_KNOWLEDGE_BASE').length
+const FILTERS: { value: QuestionFilter; label: string; shortLabel?: string; count: (t: Usage['totals']) => number }[] = [
+  { value: 'ALL', label: 'All', count: (t) => t.questionsAsked },
+  { value: 'UNANSWERED', label: "Couldn't answer", shortLabel: 'Unanswered', count: (t) => t.unableToAnswer },
+  { value: 'ANSWERED', label: 'Answered', count: (t) => t.answered },
+]
+
+const DESCRIPTIONS: Record<QuestionFilter, string> = {
+  ALL: 'The latest questions visitors asked.',
+  UNANSWERED: "Questions visitors didn't get an answer to, newest first.",
+  ANSWERED: 'Questions the assistant answered, newest first.',
+}
+
+const EMPTY: Record<QuestionFilter, string> = {
+  ALL: 'No questions yet.',
+  UNANSWERED: 'Every question so far has been answered.',
+  ANSWERED: 'No questions have been answered yet.',
+}
+
+function RecentQuestions({ usage, controls }: { usage: Usage; controls: QuestionListControls }) {
+  const items = usage.recentQuestions
+  // While a new filter loads, the list still holds the previous filter's questions.
+  const filter = usage.questionFilter
+  const notInDocuments = items.some((q) => q.outcome === 'NOT_IN_KNOWLEDGE_BASE')
+  const failed = items.some((q) => q.outcome === 'FAILED')
+
   return (
-    <Card title="Recent questions" description="The latest 20 questions visitors asked.">
-      {unanswered > 0 && (
-        <div className="mb-4">
-          <Alert tone="info">
-            Questions marked “Not in documents” show gaps in your knowledge base: consider uploading a document that covers them.
-          </Alert>
-        </div>
-      )}
-      <ul className="-my-3 divide-y divide-slate-100">
-        {items.map((q, i) => (
-          <li key={`${q.askedAt}-${i}`} className="py-3">
-            <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
-              <p className="min-w-0 flex-1 text-sm font-medium text-slate-900">{q.question}</p>
-              <div className="flex items-center gap-3">
-                <Badge tone={OUTCOMES[q.outcome].tone}>{OUTCOMES[q.outcome].label}</Badge>
-                <time dateTime={q.askedAt} title={formatDateTime(q.askedAt)} className="whitespace-nowrap text-xs text-slate-500">
-                  {formatRelative(q.askedAt)}
-                </time>
-              </div>
+    <section id="questions" className="scroll-mt-20 lg:scroll-mt-6">
+      <Card
+        title="Questions"
+        description={DESCRIPTIONS[filter]}
+        actions={
+          <div role="group" aria-label="Show questions" className="grid w-full grid-cols-3 rounded-lg bg-slate-100 p-1 sm:inline-flex sm:w-auto">
+            {FILTERS.map((f) => {
+              const active = controls.filter === f.value
+              return (
+                <button key={f.value} type="button" aria-pressed={active} onClick={() => controls.setFilter(f.value)}
+                  className={cx(
+                    'inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-md px-1.5 py-1.5 text-xs font-medium transition-colors sm:gap-1.5 sm:px-3 sm:text-sm',
+                    'focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-indigo-600',
+                    active ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900',
+                  )}>
+                  {f.shortLabel ? (
+                    <>
+                      <span className="sm:hidden">{f.shortLabel}</span>
+                      <span className="hidden sm:inline">{f.label}</span>
+                    </>
+                  ) : f.label}
+                  <span className={cx('rounded-full px-1.5 text-xs tabular-nums',
+                    active ? 'bg-slate-100 text-slate-700' : 'bg-slate-200/70 text-slate-600')}>
+                    {f.count(usage.totals).toLocaleString()}
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+        }
+      >
+        <div aria-busy={controls.loading} className={cx('transition-opacity', controls.loading && 'opacity-60')}>
+          {(notInDocuments || failed) && filter !== 'ANSWERED' && (
+            <div className="mb-4">
+              <Alert tone="info">
+                {notInDocuments && (
+                  <>Questions marked “Not in documents” show gaps in your knowledge base: consider uploading a document that covers them. </>
+                )}
+                {failed && filter === 'UNANSWERED' && (
+                  <>Questions marked “Error” failed because the AI service was unavailable, not because of your documents.</>
+                )}
+              </Alert>
             </div>
-            {q.references.length > 0 && (
-              <p className="mt-1 text-xs text-slate-500">
-                Sources: {q.references.map((r) => `${r.number ? `[${r.number}] ` : ''}${r.document} — Page ${r.page}`).join(' · ')}
-              </p>
-            )}
-            {q.outcome === 'FAILED' ? (
-              <p className="mt-1 text-xs text-slate-500">The AI service was unavailable, so the visitor saw an error message.</p>
-            ) : q.answer && (
-              <details className="group mt-1">
-                <summary className="cursor-pointer text-xs font-medium text-indigo-600 hover:text-indigo-500">Show answer</summary>
-                <p className="mt-2 whitespace-pre-wrap rounded-lg bg-slate-50 p-3 text-sm text-slate-700">{q.answer}</p>
-              </details>
-            )}
-          </li>
-        ))}
-      </ul>
-    </Card>
+          )}
+
+          {items.length === 0 ? (
+            <p className="py-6 text-center text-sm text-slate-600">{EMPTY[filter]}</p>
+          ) : (
+            <ul className="-my-3 divide-y divide-slate-100">
+              {items.map((q, i) => (
+                <li key={`${q.askedAt}-${i}`} className="py-3">
+                  <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
+                    <p className="min-w-0 flex-1 basis-60 text-sm font-medium text-slate-900">{q.question}</p>
+                    <div className="flex items-center gap-3">
+                      <Badge tone={OUTCOMES[q.outcome].tone}>{OUTCOMES[q.outcome].label}</Badge>
+                      <time dateTime={q.askedAt} title={formatDateTime(q.askedAt)} className="whitespace-nowrap text-xs text-slate-500">
+                        {formatRelative(q.askedAt)}
+                      </time>
+                    </div>
+                  </div>
+                  {q.references.length > 0 && (
+                    <p className="mt-1 text-xs text-slate-500">
+                      Sources: {q.references.map((r) => `${r.number ? `[${r.number}] ` : ''}${r.document} — Page ${r.page}`).join(' · ')}
+                    </p>
+                  )}
+                  {q.outcome === 'FAILED' ? (
+                    <p className="mt-1 text-xs text-slate-500">The AI service was unavailable, so the visitor saw an error message.</p>
+                  ) : q.answer && (
+                    <details className="group mt-1">
+                      <summary className="cursor-pointer text-xs font-medium text-indigo-600 hover:text-indigo-500">Show answer</summary>
+                      <p className="mt-2 whitespace-pre-wrap rounded-lg bg-slate-50 p-3 text-sm text-slate-700">{q.answer}</p>
+                    </details>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {items.length > 0 && (
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4 text-xs text-slate-500">
+              <span>Showing the latest {items.length.toLocaleString()}</span>
+              {usage.moreQuestions && (controls.atMax ? (
+                <span>Only the latest {MAX_QUESTIONS} are listed here.</span>
+              ) : (
+                <Button variant="secondary" size="sm" onClick={controls.showMore} loading={controls.loading}>
+                  Show more
+                </Button>
+              ))}
+            </div>
+          )}
+          <p className="sr-only" role="status">{controls.loading ? 'Updating questions…' : ''}</p>
+        </div>
+      </Card>
+    </section>
   )
 }

@@ -106,9 +106,16 @@ export interface PublicAssistantInfo {
 
 export type QaOutcome = 'ANSWERED' | 'NOT_IN_KNOWLEDGE_BASE' | 'FAILED'
 
+/** Which questions the Usage page lists; UNANSWERED is NOT_IN_KNOWLEDGE_BASE and FAILED. */
+export type QuestionFilter = 'ALL' | 'ANSWERED' | 'UNANSWERED'
+
 export interface Usage {
   totals: { questionsAsked: number; answered: number; unableToAnswer: number }
   days: { date: string; questionsAsked: number; answered: number; unableToAnswer: number }[]
+  /** The filter the question list was made with; the totals and days always count every question. */
+  questionFilter: QuestionFilter
+  /** Whether more questions match the filter than were listed. */
+  moreQuestions: boolean
   recentQuestions: {
     question: string
     outcome: QaOutcome

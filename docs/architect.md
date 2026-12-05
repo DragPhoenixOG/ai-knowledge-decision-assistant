@@ -403,7 +403,7 @@ All repositories extend `JpaRepository<Entity, UUID>`. "Scope" says what the que
 | | `countChunksPerDocument(UUID organizationId)` | JPQL `where c.organizationId = :organizationId group by c.documentId` → `DocumentChunkCount {getDocumentId(), getChunkCount()}` | Org-scoped |
 | | `deleteByOrganizationIdAndDocumentId(UUID, UUID)` | JPQL `@Modifying delete ... where organizationId and documentId` | Org-scoped |
 | | inherited `saveAll` | | Ingestion |
-| `QaLogRepository` | `findTop20ByOrganizationIdOrderByCreatedAtDesc(UUID)` | `organization_id`, newest 20 | Org-scoped |
+| `QaLogRepository` | `findTop20ByOrganizationIdOrderByCreatedAtDesc(UUID)`; `findByOrganizationIdOrderByCreatedAtDesc(UUID, Limit)`; `findByOrganizationIdAndOutcomeInOrderByCreatedAtDesc(UUID, Collection<QaOutcome>, Limit)` | `organization_id` (and `outcome IN`), newest first | Org-scoped |
 | | inherited `save` | | `AskAuditService` |
 | `UsageEventRepository` | `countByOrganizationIdAndEventType(UUID, UsageEventType)` | `organization_id`, `event_type` | Org-scoped (used in tests only) |
 | | `countByType(UUID orgId)` | native: `WHERE organization_id = :orgId GROUP BY event_type` → `TypeCount {getType(), getCount()}` | Org-scoped |
@@ -2523,10 +2523,21 @@ including embedding failures during retrieval, which the pipeline wraps), `503 S
 
 Requires the organization JWT; organization id comes only from `OrgPrincipal.organizationId()`.
 
+Query parameters, which filter only `recentQuestions` (totals and days always count every question):
+
+| Parameter | Values | Default |
+|---|---|---|
+| `questions` | `ALL`, `ANSWERED`, `UNANSWERED` (`NOT_IN_KNOWLEDGE_BASE` or `FAILED`) | `ALL` |
+| `limit` | 1–100 (`UsageService.MAX_QUESTIONS`) | 20 |
+
+An unknown `questions` value or a `limit` out of range → `400 INVALID_PARAMETER`.
+
 ```json
 {
   "totals": { "questionsAsked": 0, "answered": 0, "unableToAnswer": 0 },
   "days": [ { "date": "2026-11-22", "questionsAsked": 0, "answered": 0, "unableToAnswer": 0 } ],
+  "questionFilter": "ALL | ANSWERED | UNANSWERED",
+  "moreQuestions": false,
   "recentQuestions": [
     { "question": "string", "outcome": "ANSWERED | NOT_IN_KNOWLEDGE_BASE | FAILED",
       "answer": "string | null", "references": [ /* Reference */ ], "askedAt": "Instant" }
@@ -2535,6 +2546,8 @@ Requires the organization JWT; organization id comes only from `OrgPrincipal.org
 ```
 
 `days` has exactly 14 entries, oldest first, including empty days. `answer` is `null` for `FAILED`.
+`recentQuestions` is newest first; `moreQuestions` is true when older questions match the filter
+(the service reads `limit + 1` rows).
 
 
 ### 6.8 Usage and audit data
@@ -2550,13 +2563,15 @@ other two (unless an audit write fails).
 `ix_usage_events_org_type (organization_id, event_type, created_at)`.
 `qa_log` index `ix_qa_log_org_created (organization_id, created_at DESC)`.
 
-#### `UsageService.forOrganization(orgId)` (`@Transactional(readOnly = true)`, `Clock.systemUTC()`)
+#### `UsageService.forOrganization(orgId, filter, limit)` (`@Transactional(readOnly = true)`, `Clock.systemUTC()`)
+
+`forOrganization(orgId)` is `forOrganization(orgId, QuestionFilter.ALL, 20)`.
 
 | Part | Query | Notes |
 |---|---|---|
 | Totals | `UsageEventRepository.countByType`: `SELECT event_type AS type, count(*) AS count FROM usage_events WHERE organization_id = :orgId GROUP BY event_type` | all-time; missing types → 0 |
 | Daily series | `countByDayAndType(orgId, since)`: `SELECT to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day, event_type AS type, count(*) AS count FROM usage_events WHERE organization_id = :orgId AND created_at >= :since GROUP BY 1, 2` | `DAYS = 14`; `today` = UTC date; `first = today - 13 days`; `since = first 00:00 UTC`; every date from `first` to `today` emitted, missing counts 0 |
-| Recent questions | `QaLogRepository.findTop20ByOrganizationIdOrderByCreatedAtDesc(orgId)` | newest 20; `references_json` parsed to `List<Reference>`, null or unparseable → `[]`; `askedAt = created_at` |
+| Recent questions | `ALL`: `QaLogRepository.findByOrganizationIdOrderByCreatedAtDesc(orgId, Limit.of(limit + 1))`; otherwise `findByOrganizationIdAndOutcomeInOrderByCreatedAtDesc(orgId, outcomes, Limit.of(limit + 1))` | newest `limit`, the extra row sets `moreQuestions`; `references_json` parsed to `List<Reference>`, null or unparseable → `[]`; `askedAt = created_at` |
 
 Unused repository method: `countByOrganizationIdAndEventType` (not called by the code in this section).
 
@@ -2611,7 +2626,7 @@ Guards (both in `App.tsx`, both read `useAuth().session`):
 | `src/pages/LoginPage.tsx` / `RegisterPage.tsx` | Auth forms |
 | `src/pages/KnowledgeBasePage.tsx` | PDF upload queue, documents list, retry, delete, limits, welcome banner (`markNewAccount`) |
 | `src/pages/AssistantPage.tsx` | Public link, embed snippets, regenerate token |
-| `src/pages/UsagePage.tsx` | Totals tiles, 14-day stacked bar chart / table, recent questions |
+| `src/pages/UsagePage.tsx` | Totals tiles, 14-day stacked bar chart / table, questions list filtered by outcome |
 | `src/pages/PublicAssistantPage.tsx` | Public chat (no login), streaming answers, decisions panel |
 | `src/pages/NotFoundPage.tsx` | 404 page |
 | `src/components/AnswerText.tsx` | `AnswerText` (safe light-markdown renderer), `SourceList`, `parseBlocks` |
@@ -2865,7 +2880,7 @@ Pages fall back to "Something went wrong. Please try again." (or a page-specific
 | `api.deleteDocument(id)` | `DELETE /api/dashboard/documents/{id}` | yes | – | `void` |
 | `api.assistant(signal?)` | `GET /api/dashboard/assistant` | yes | – | `AssistantView` |
 | `api.regenerateAssistant()` | `POST /api/dashboard/assistant/regenerate` | yes | – | `AssistantView` |
-| `api.usage(signal?)` | `GET /api/dashboard/usage` | yes | – | `Usage` |
+| `api.usage(signal?, questions = 'ALL', limit = 20)` | `GET /api/dashboard/usage?questions={questions}&limit={limit}` | yes | – | `Usage` |
 | `api.publicAssistant(token, signal?)` | `GET /api/public/assistants/{token}` (URI-encoded) | no | – | `PublicAssistantInfo` |
 | `api.ask(assistantToken, question, history = [])` | `POST /api/ask` | no | `{ assistantToken, question, history: ConversationTurn[] }` | `AskResponse` |
 | `api.askStream(assistantToken, question, history, onAnswer, signal?)` | `POST /api/ask/stream` (SSE) | no | same as `/api/ask` | `Promise<AskResponse>`; `onAnswer(AnswerSoFar)` per event |
@@ -2927,7 +2942,8 @@ SSE event contract (from the client code; README adds that `answer` is sent "at 
 | `AnswerSoFar` | `{ text, references: Reference[] }` |
 | `PublicAssistantInfo` | `{ organizationName }` |
 | `QaOutcome` | `'ANSWERED' \| 'NOT_IN_KNOWLEDGE_BASE' \| 'FAILED'` |
-| `Usage` | `{ totals: { questionsAsked, answered, unableToAnswer }, days: { date, questionsAsked, answered, unableToAnswer }[], recentQuestions: { question, outcome: QaOutcome, answer: string \| null, references: Reference[], askedAt }[] }` |
+| `QuestionFilter` | `'ALL' \| 'ANSWERED' \| 'UNANSWERED'` |
+| `Usage` | `{ totals: { questionsAsked, answered, unableToAnswer }, days: { date, questionsAsked, answered, unableToAnswer }[], questionFilter: QuestionFilter, moreQuestions: boolean, recentQuestions: { question, outcome: QaOutcome, answer: string \| null, references: Reference[], askedAt }[] }` |
 
 
 ### 7.4 Dashboard pages
@@ -3032,14 +3048,14 @@ Snippets are produced by the backend (`AssistantService.toView`): `<script src="
 
 #### Usage (`UsagePage`)
 
-API call: `api.usage` via `useResource`. Header "Usage" / "How visitors are using your assistant." with a "Refresh" button (shown once data exists) calling `usage.reload(true)` (button shows spinner while `loading`).
+API call: `api.usage(signal, filter, limit)` via `useResource`; state `{ filter, limit }` starts at `ALL`, 20. Changing it refetches quietly (`reload(true)`), so the page stays and only the questions list dims (`aria-busy`) while it loads. Header "Usage" / "How visitors are using your assistant." with a "Refresh" button (shown once data exists) calling `usage.reload(true)` (button shows spinner while `loading`).
 
 | Area | Content |
 |---|---|
-| Stat tiles (`StatTile`, `<dl>`) | "Questions asked"; "Answered" with detail "{percent} of questions"; "Couldn't answer" with detail "Not in your documents, or the AI service was unavailable" |
+| Stat tiles (`StatTile`, `<dl>`) | "Questions asked"; "Answered" with detail "{percent} of questions"; "Couldn't answer" with detail "Not in your documents, or the AI service was unavailable" and, when above 0, a "Review these questions →" link that sets the filter to `UNANSWERED` and scrolls to the list |
 | No questions | Card "No questions yet" with link "Share your assistant" |
 | `DailyChart` | Card "Questions per day", description "Last 14 days (UTC)" |
-| `RecentQuestions` | Card "Recent questions", "The latest 20 questions visitors asked." |
+| `RecentQuestions` | Card "Questions" (`#questions`) with the filter control; description by filter: "The latest questions visitors asked." / "Questions visitors didn't get an answer to, newest first." / "Questions the assistant answered, newest first." |
 
 `DailyChart` (hand-built stacked bar chart, no library):
 
@@ -3049,7 +3065,9 @@ API call: `api.usage` via `useResource`. Header "Usage" / "How visitors are usin
 - Legend "Answered" / "Couldn't answer"; X axis labels at first, middle and last day.
 - "Show as table" / "Show chart" toggle (`aria-pressed`): table with Day, Asked, Answered, Couldn't answer, newest day first.
 
-`RecentQuestions`: per item the question, outcome `Badge` (`ANSWERED` green "Answered", `NOT_IN_KNOWLEDGE_BASE` slate "Not in documents", `FAILED` red "Error"), relative time (full date in `title`), "Sources: [n] {document} — Page {page} · …" if references exist, then for `FAILED` "The AI service was unavailable, so the visitor saw an error message." else a `<details>` "Show answer" with the answer text (`whitespace-pre-wrap`). If any item is `NOT_IN_KNOWLEDGE_BASE`, an info alert: "Questions marked “Not in documents” show gaps in your knowledge base: consider uploading a document that covers them."
+`RecentQuestions` filter control: a segmented group (`role="group"`, "Show questions") of three `aria-pressed` buttons, each with its count from `totals`: "All" (`questionsAsked`), "Couldn't answer" ("Unanswered" below the `sm` breakpoint; `unableToAnswer`), "Answered" (`answered`). A new filter resets the limit to 20. Below the list: "Showing the latest {n}" and, if `moreQuestions`, a "Show more" button (+20, up to 100; at 100, "Only the latest 100 are listed here."). Empty list by filter: "No questions yet." / "Every question so far has been answered." / "No questions have been answered yet."
+
+Per item the question, outcome `Badge` (`ANSWERED` green "Answered", `NOT_IN_KNOWLEDGE_BASE` slate "Not in documents", `FAILED` red "Error"), relative time (full date in `title`), "Sources: [n] {document} — Page {page} · …" if references exist, then for `FAILED` "The AI service was unavailable, so the visitor saw an error message." else a `<details>` "Show answer" with the answer text (`whitespace-pre-wrap`). Unless the filter is `ANSWERED`, an info alert when any listed item is `NOT_IN_KNOWLEDGE_BASE`: "Questions marked “Not in documents” show gaps in your knowledge base: consider uploading a document that covers them." With the `UNANSWERED` filter and any `FAILED` item, it adds: "Questions marked “Error” failed because the AI service was unavailable, not because of your documents."
 
 Error: "Couldn't load usage" + "Try again".
 

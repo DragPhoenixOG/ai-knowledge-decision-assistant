@@ -1,5 +1,6 @@
 package com.assistant.pipeline;
 
+import com.assistant.common.ApiException;
 import com.assistant.pipeline.AskDtos.Reference;
 import com.assistant.pipeline.UsageEventRepository.DailyTypeCount;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -13,7 +14,9 @@ import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -22,6 +25,8 @@ import org.springframework.transaction.annotation.Transactional;
 public class UsageService {
 
     static final int DAYS = 14;
+    public static final int DEFAULT_QUESTIONS = 20;
+    public static final int MAX_QUESTIONS = 100;
     private static final TypeReference<List<Reference>> REFERENCES = new TypeReference<>() { };
 
     private final UsageEventRepository usageEvents;
@@ -36,8 +41,35 @@ public class UsageService {
         this.clock = Clock.systemUTC();
     }
 
+    /** Which questions the Usage page lists. The totals and the daily series always count every question. */
+    public enum QuestionFilter {
+        ALL(Set.of(QaOutcome.values())),
+        ANSWERED(Set.of(QaOutcome.ANSWERED)),
+        /** Not in the documents, or the AI service failed: the visitor didn't get an answer. */
+        UNANSWERED(Set.of(QaOutcome.NOT_IN_KNOWLEDGE_BASE, QaOutcome.FAILED));
+
+        private final Set<QaOutcome> outcomes;
+
+        QuestionFilter(Set<QaOutcome> outcomes) {
+            this.outcomes = outcomes;
+        }
+    }
+
     @Transactional(readOnly = true)
     public Usage forOrganization(UUID organizationId) {
+        return forOrganization(organizationId, QuestionFilter.ALL, DEFAULT_QUESTIONS);
+    }
+
+    /**
+     * @param filter which outcomes the question list shows
+     * @param limit  how many of the newest matching questions to list, 1 to {@link #MAX_QUESTIONS}
+     */
+    @Transactional(readOnly = true)
+    public Usage forOrganization(UUID organizationId, QuestionFilter filter, int limit) {
+        if (limit < 1 || limit > MAX_QUESTIONS) {
+            throw ApiException.badRequest("INVALID_PARAMETER",
+                "Invalid value for 'limit': use a number from 1 to " + MAX_QUESTIONS + ".");
+        }
         Map<UsageEventType, Long> totals = new EnumMap<>(UsageEventType.class);
         usageEvents.countByType(organizationId)
             .forEach(c -> totals.put(UsageEventType.valueOf(c.getType()), c.getCount()));
@@ -59,7 +91,13 @@ public class UsageService {
                 counts.getOrDefault(UsageEventType.UNABLE_TO_ANSWER, 0L)));
         }
 
-        List<RecentQuestion> recent = qaLogs.findTop20ByOrganizationIdOrderByCreatedAtDesc(organizationId).stream()
+        // One extra row tells whether there are more to show.
+        Limit oneMore = Limit.of(limit + 1);
+        List<QaLog> rows = filter == QuestionFilter.ALL
+            ? qaLogs.findByOrganizationIdOrderByCreatedAtDesc(organizationId, oneMore)
+            : qaLogs.findByOrganizationIdAndOutcomeInOrderByCreatedAtDesc(organizationId, filter.outcomes, oneMore);
+        List<RecentQuestion> recent = rows.stream()
+            .limit(limit)
             .map(row -> new RecentQuestion(row.getQuestion(), row.getOutcome(), row.getAnswer(),
                 references(row.getReferencesJson()), row.getCreatedAt()))
             .toList();
@@ -68,7 +106,7 @@ public class UsageService {
             new Totals(totals.getOrDefault(UsageEventType.QUESTION_ASKED, 0L),
                 totals.getOrDefault(UsageEventType.ANSWERED, 0L),
                 totals.getOrDefault(UsageEventType.UNABLE_TO_ANSWER, 0L)),
-            days, recent);
+            days, filter, recent, rows.size() > limit);
     }
 
     private List<Reference> references(String referencesJson) {
@@ -82,7 +120,12 @@ public class UsageService {
         }
     }
 
-    public record Usage(Totals totals, List<Day> days, List<RecentQuestion> recentQuestions) {
+    /**
+     * @param questionFilter      the filter {@code recentQuestions} was listed with
+     * @param moreQuestions       whether older questions match the filter beyond {@code recentQuestions}
+     */
+    public record Usage(Totals totals, List<Day> days, QuestionFilter questionFilter,
+                        List<RecentQuestion> recentQuestions, boolean moreQuestions) {
     }
 
     public record Totals(long questionsAsked, long answered, long unableToAnswer) {

@@ -1,5 +1,5 @@
 import type {
-  AnswerSoFar, Account, AskResponse, ConversationTurn, AssistantView, AuthResponse, DocumentList, DocumentView, PublicAssistantInfo, Usage,
+  AnswerSoFar, Account, AskResponse, ConversationTurn, AssistantView, AuthResponse, DocumentList, DocumentView, PublicAssistantInfo, QuestionFilter, Usage,
 } from './types'
 
 export const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:8080').replace(/\/+$/, '')
@@ -110,7 +110,9 @@ export const api = {
   regenerateAssistant: () =>
     request<AssistantView>('/api/dashboard/assistant/regenerate', { method: 'POST', auth: true }),
 
-  usage: (signal?: AbortSignal) => request<Usage>('/api/dashboard/usage', { auth: true, signal }),
+  /** Counts and daily series, plus the newest `limit` questions matching `questions` (newest first). */
+  usage: (signal?: AbortSignal, questions: QuestionFilter = 'ALL', limit = 20) =>
+    request<Usage>(`/api/dashboard/usage?questions=${questions}&limit=${limit}`, { auth: true, signal }),
 
   publicAssistant: (token: string, signal?: AbortSignal) =>
     request<PublicAssistantInfo>(`/api/public/assistants/${encodeURIComponent(token)}`, { signal }),

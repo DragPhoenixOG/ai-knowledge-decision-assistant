@@ -349,6 +349,45 @@ class AskPipelineIntegrationTest {
     }
 
     @Test
+    void usageQuestionsCanBeFilteredToTheUnansweredOnes() throws Exception {
+        ask(acmeToken, "What is the attendance policy?").andExpect(status().isOk());
+        ask(acmeToken, "Where can I buy a parking permit?").andExpect(status().isOk());
+        fakeLlm.setFailing(true);
+        ask(acmeToken, "What is the attendance policy?").andExpect(status().isServiceUnavailable());
+        fakeLlm.setFailing(false);
+
+        // Unanswered: not in the documents, and the AI failure, newest first. The totals still count everything.
+        usage("?questions=UNANSWERED")
+            .andExpect(jsonPath("$.questionFilter").value("UNANSWERED"))
+            .andExpect(jsonPath("$.totals.questionsAsked").value(3))
+            .andExpect(jsonPath("$.totals.unableToAnswer").value(2))
+            .andExpect(jsonPath("$.recentQuestions[*].outcome").value(Matchers.contains("FAILED", "NOT_IN_KNOWLEDGE_BASE")))
+            .andExpect(jsonPath("$.moreQuestions").value(false));
+        usage("?questions=ANSWERED")
+            .andExpect(jsonPath("$.recentQuestions[*].outcome").value(Matchers.contains("ANSWERED")));
+        usage("")
+            .andExpect(jsonPath("$.questionFilter").value("ALL"))
+            .andExpect(jsonPath("$.recentQuestions.length()").value(3));
+
+        // A smaller page says there is more.
+        usage("?questions=UNANSWERED&limit=1")
+            .andExpect(jsonPath("$.recentQuestions.length()").value(1))
+            .andExpect(jsonPath("$.recentQuestions[0].outcome").value("FAILED"))
+            .andExpect(jsonPath("$.moreQuestions").value(true));
+
+        for (String invalid : List.of("?questions=SOMETIMES", "?limit=0", "?limit=101")) {
+            mvc.perform(get("/api/dashboard/usage" + invalid).header(HttpHeaders.AUTHORIZATION, "Bearer " + acme.accessToken()))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("INVALID_PARAMETER"));
+        }
+    }
+
+    private ResultActions usage(String query) throws Exception {
+        return mvc.perform(get("/api/dashboard/usage" + query).header(HttpHeaders.AUTHORIZATION, "Bearer " + acme.accessToken()))
+            .andExpect(status().isOk());
+    }
+
+    @Test
     void rejectedRequestsAreNotCountedAsQuestions() throws Exception {
         ask(acmeToken, "   ")
             .andExpect(status().isBadRequest())
