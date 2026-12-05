@@ -250,7 +250,7 @@ classes, methods and constants.
 
 - It is one dependency-free script. A customer pastes `<script src=".../widget.js" data-assistant-token="ast_…" async></script>` into any page and gets a floating chat button.
 - It renders inside a Shadow DOM and inserts answers as text, never HTML.
-- [`embed-widget/demo-external-page.html`](embed-widget/demo-external-page.html) is a fictional customer site to try it on.
+- Two fictional customer sites to try it on: [`embed-widget/demo-restaurant-page.html`](embed-widget/demo-restaurant-page.html) (Vicky's Restro, used in the demo video) and [`embed-widget/demo-external-page.html`](embed-widget/demo-external-page.html) (Acme University).
 
 **Backend** (`backend/`): one Spring Boot 3.5 application, organized by responsibility.
 

@@ -15,8 +15,13 @@ They are framed by a short intro (0:00–0:45) and a wrap-up (13:15–13:45).
 Each step says which **screen** to show, what to **do**, what to **point at**, and what to
 **say**. Spoken lines are suggestions; say them in your own words.
 
-All questions come from [`test-data/test-questions.md`](../test-data/test-questions.md), so you
-can check expected answers in advance.
+The demo runs on two organizations. **Vicky's Restro**, a restaurant chain, is the main one: it is
+created on camera and carries the product walkthrough, the embed, usage and isolation. **Acme
+University** is preloaded as the second tenant. Its scholarship rules are the only ones that need
+several decisions at once, so section 3 traces one of its questions.
+
+Most questions come from [`test-data/test-questions.md`](../test-data/test-questions.md), so you
+can check expected answers in advance. The few that don't are marked, and are part of the rehearsal.
 
 > **No chain-of-thought.** The assignment says not to expose raw model reasoning, and nothing
 > in this demo does. The app never requests or stores reasoning, and it discards any thinking
@@ -59,31 +64,37 @@ cd frontend
 npm run dev
 ```
 
-### 3. Preload Globex, and rehearse
+### 3. Preload Acme, and rehearse
 
-Preload Globex Corporation, the second organization, from the repository root. Acme University
-is created on camera.
-
-```bash
-node scripts/demo-data.mjs setup globex
-```
-
-Rehearse the questions against the real model once, and check that the answers read well:
+Preload Acme University, the second organization, from the repository root. Vicky's Restro is
+created on camera.
 
 ```bash
 node scripts/demo-data.mjs setup acme
 ```
 
+Rehearse the questions against the real model once, and check that the answers read well:
+
 ```bash
-node scripts/demo-data.mjs ask A1 A4 A7 A8 A11 B3 B7
+node scripts/demo-data.mjs setup vickys
 ```
 
-This rehearsal Acme uses the script's email. **On camera, register Acme with a different email**
-(say `admissions@acme-university.test`), so the live account starts empty.
+```bash
+node scripts/demo-data.mjs ask D1 D4 D6 D9 D13 A7 A8
+```
+
+Three questions used on camera aren't in the test set, so try them by hand on the public pages:
+
+- on Vicky's Restro: *"Hi!"*, and *"How much is the Butter Chicken in USD?"* (optional, section 1.5);
+- on both assistants: *"Are you open on public holidays?"* (section 4.2);
+- on Acme: *"How much does the Butter Chicken cost?"* (section 4.2).
+
+This rehearsal Vicky's Restro uses the script's email. **On camera, register Vicky's Restro with a
+different email** (say `owner@vickys-restro.test`), so the live account starts empty.
 
 ### 4. Warm everything up
 
-Ask Globex's assistant one question just before recording. This wakes Neon (the first request
+Ask Acme's assistant one question just before recording. This wakes Neon (the first request
 after ~5 minutes idle takes a few seconds) and makes the first Bedrock call.
 
 ### 5. Prepare the browser
@@ -91,15 +102,15 @@ after ~5 minutes idle takes a few seconds) and makes the first Bedrock call.
 | Window or tab | What it holds |
 |---|---|
 | Main window | `http://localhost:5173/register` |
-| A **private / incognito window** | Globex's dashboard: `people@globex-corp.test` / `globex-demo-2026` |
+| A **private / incognito window** | Acme's dashboard: `admin@acme-university.test` / `acme-demo-2026`, and in a second tab Acme's public assistant page (Assistant → **Open**) |
 | A tab | [`docs/architecture.md`](architecture.md) on GitHub (it renders the Mermaid diagrams), or a Markdown preview in your editor |
 | A tab | Neon console → your project → **SQL Editor**, with the query from section 3, step 3.3, pasted in |
-| File manager | Open on `test-data/org-a/` |
-| PDF viewer | `test-data/org-a/Scholarship_Rules.pdf`, open at page 2 |
+| File manager | Open on `test-data/org-d/` |
+| PDF viewer | `test-data/org-d/Menu_and_Pricing.pdf`, open at page 4 |
 
 ### 6. Prepare the external page and the test run
 
-- **Demo page server:** from the repository root, run `python3 -m http.server 5500 --directory embed-widget`. The page's snippet gets replaced on camera.
+- **Demo page server:** from the repository root, run `python3 -m http.server 5500 --directory embed-widget`. The snippet in `demo-restaurant-page.html` gets replaced on camera.
 - **Isolation tests:** run them once and keep the output in a terminal tab for section 4:
 
   ```bash
@@ -125,7 +136,7 @@ after ~5 minutes idle takes a few seconds) and makes the first Bedrock call.
 
 - **Screen:** `/register`, the "Create your organization" page.
 - **Do:**
-  1. Type organization name **Acme University**, email `admissions@acme-university.test`, and a password.
+  1. Type organization name **Vicky's Restro**, email `owner@vickys-restro.test`, and a password.
   2. Click **Create account**.
 - **Point at:**
   - you land on **Knowledge base**, empty ("Your knowledge base is empty");
@@ -137,21 +148,22 @@ after ~5 minutes idle takes a few seconds) and makes the first Bedrock call.
 
 - **Screen:** Knowledge base.
 - **Do:**
-  1. Drag the three PDFs from `test-data/org-a/` onto the drop zone: Scholarship_Rules (5 pages), Attendance_Policy (3), Academic_Calendar (2).
-  2. While they upload, drag `test-data/org-a/README.md` onto the drop zone as well.
+  1. Drag all ten PDFs from `test-data/org-d/` onto the drop zone: the menu, reservations, delivery, allergens, staff handbook, hygiene, refunds, loyalty, suppliers and opening hours, 10 pages each.
+  2. While they upload, drag a non-PDF file (for example `test-data/README.md`) onto the drop zone as well.
 - **Point at:**
   - each file's progress bar, then "Processing: reading pages and indexing text…";
   - each row then turns **Ready** with its page count and size;
-  - the **3/10 documents** limit indicator;
-  - the README is refused before upload with "Only PDF files can be uploaded."
+  - the non-PDF is refused before upload with "Only PDF files can be uploaded.";
+  - the badge reads **10/10 documents**, and the drop zone now says "You've reached the limit of 10 documents".
 - **Say:**
-  - "Each upload is validated: PDF only, 10 MB, 20 pages, 10 documents."
+  - "Each upload is validated: PDF only, 10 MB, 20 pages, 10 documents. A restaurant's whole knowledge base fits exactly: ten PDFs, a hundred pages."
   - "Each PDF is then read page by page, cut into chunks of about 400 tokens that never cross a page, embedded with Titan, and stored in Postgres with pgvector on Neon."
-  - "Every chunk remembers its page, which is how answers can cite 'page 2'."
+  - "Every chunk remembers its page, which is how answers can cite 'page 4'."
+- **Tip:** a hundred pages take a little while to embed. Say the lines above while the rows turn **Ready**.
 - **Do:**
-  1. Click **Delete** on Academic_Calendar.pdf and confirm in the dialog.
-  2. Drag it back in.
-- **Say:** "Deleting removes the file, its chunks and its embeddings."
+  1. Click **Delete** on Opening_Hours_and_Holiday_Schedule.pdf and confirm in the dialog.
+  2. Point at **9/10** and the drop zone unlocking, then drag the file back in.
+- **Say:** "Deleting removes the file, its chunks and its embeddings, and frees a slot."
 
 ### 1.3 Assistant URL and embed code (2:30 – 3:00)
 
@@ -166,28 +178,32 @@ after ~5 minutes idle takes a few seconds) and makes the first Bedrock call.
 
 ### 1.4 Embed it in an external site (3:00 – 3:45)
 
-- **Screen:** your editor with `embed-widget/demo-external-page.html`.
+- **Screen:** your editor with `embed-widget/demo-restaurant-page.html`.
 - **Do:**
   1. Replace the placeholder `<script … PASTE_YOUR_ASSISTANT_TOKEN_HERE …>` line near the bottom with the copied snippet, and save.
-  2. Open `http://localhost:5500/demo-external-page.html`, the fictional Acme University homepage.
+  2. Open `http://localhost:5500/demo-restaurant-page.html`, the fictional Vicky's Restro homepage.
 - **Point at:** the chat button in the bottom-right corner.
 - **Do:**
   1. Open it.
-  2. Ask **A1**: *"What is the minimum GPA for the Merit Scholarship?"*
+  2. Type *"Hi!"*.
+- **Point at:** a friendly welcome that names Vicky's Restro and the topics its documents cover, with no sources.
+- **Say:** "Small talk is answered straight away, without searching the documents or calling the model, so a greeting never comes back as 'not found'."
+- **Do:** ask **D1**: *"How much does the Butter Chicken cost?"*
 - **Point at:**
-  - the answer (7.5 on the 10-point scale);
-  - the citation **[1]** and the source **Scholarship Rules · p. 2**.
+  - the answer: **Rs. 420**;
+  - the citation **[1]** and the source **Menu and Pricing · p. 4**.
 - **Do:** click **[1]**: the cited page opens on its own (only that page, through a signed link).
-- **Point at:** *"The student's cumulative GPA is 7.5 or higher on the 10-point scale."*
+- **Point at:** the Main Course table, where Butter Chicken is listed at **Rs. 420**.
 - **Say:** "The widget is one script, rendered in a Shadow DOM so the host page can't break it. The answer cites a page, and that page really says it."
 
 ### 1.5 More question types on the public page (3:45 – 4:20)
 
 - **Screen:** Assistant → **Open**, the standalone public page.
-- **Do:** ask **A4**, *"How do I apply for a leave of absence?"*.
-- **Point at:** numbered steps and the 4-week deadline, cited to Attendance_Policy.pdf — Page 3.
-- **Optional:** ask **A10**, *"What's the difference between the sports scholarship and merit scholarship requirements?"*. It is a comparison, citing page 3's table.
-- **Say:** "Procedural and comparison questions need no decision rules, so they go straight from retrieval to the answer."
+- **Do:** ask **D4**, *"How do I book a table for a group of 10?"*.
+- **Point at:** the steps, the **Rs. 500** deposit for 8 or more guests and the 24-hour pre-order for 10 or more. The answer draws on two documents, Reservation and Seating Policy and Menu and Pricing, each with its own numbered source.
+- **Optional:** ask **D9**, *"What's the difference between ordering delivery and ordering takeaway?"*. It is a comparison: the delivery fee against the 10% takeaway discount.
+- **Optional:** ask *"How much is the Butter Chicken in USD?"* (not in the test set). The documents only list rupees, so the answer gives Rs. 420 with its menu page and says plainly that prices aren't listed in dollars, rather than guessing a conversion.
+- **Say:** "Procedural and comparison questions need no decision rules, so they go straight from retrieval to the answer. And when the documents only cover part of a question, the assistant says so."
 
 ### 1.6 Usage (4:20 – 4:45)
 
@@ -224,7 +240,7 @@ after ~5 minutes idle takes a few seconds) and makes the first Bedrock call.
 - **Do:** trace it top to bottom.
 - **Say:** "A question goes through nine steps:
   1. The token resolves to an organization.
-  2. The question is validated.
+  2. The question is validated. A greeting or a thank-you is answered here, with no search.
   3. **Retrieval** embeds the question and runs one SQL query mixing vector similarity (70%) and keyword relevance (30%) over *this organization's* chunks only. If nothing scores above 0.20, the visitor is told it isn't in the documents, and no model is called.
   4. **LLM call 1** reads the question and returns JSON: the question type, the facts the visitor stated, and which decisions are needed. It *names* decisions; it never makes them.
   5. **System 1** runs those decisions as Easy Rules, in parallel, in about a millisecond.
@@ -246,7 +262,10 @@ after ~5 minutes idle takes a few seconds) and makes the first Bedrock call.
 
 ## 3. AI decision flow (7:15 – 11:15)
 
-The question is **A7**, which needs all three decision types:
+A restaurant question needs at most one rule, the policy category (D6, *"What is the policy on
+staff harassment?"*, is decided as **Disciplinary**). The full rule engine shows best on Acme
+University's scholarship rules, so this section switches to the second organization. The question
+is **A7**, which needs all three decision types:
 
 > I'm in my 3rd year with a GPA of 9.0, I have no other scholarship and I take part in 2
 > extracurricular activities. Am I eligible for the merit scholarship, and how strong is my
@@ -254,7 +273,8 @@ The question is **A7**, which needs all three decision types:
 
 ### 3.1 Ask it (7:15 – 7:45)
 
-- **Screen:** the Acme public assistant page, with browser DevTools open on **Network**.
+- **Screen:** the incognito window's Acme public assistant page, with browser DevTools open on **Network**.
+- **Say:** "Vicky's Restro's questions need one rule at most. To show the rule engine properly, here's the other organization on the platform, Acme University, and a scholarship question with three conditions."
 - **Do:** clear the backend terminal, then ask A7.
 - **Point at:**
   - the answer: eligible, with a strong application, 80/100;
@@ -345,30 +365,29 @@ The question is **A7**, which needs all three decision types:
 
 ### 4.1 Two organizations, two knowledge bases (11:15 – 11:35)
 
-- **Screen:** the incognito window with Globex Corporation's **Knowledge base**: Expense_Policy, Leave_Policy, Remote_Work_Policy.
-- **Say:** "A second organization, a company's HR department, with completely different documents on the same platform."
+- **Screen:** side by side, Vicky's Restro's **Knowledge base** (ten restaurant PDFs) and, in the incognito window, Acme University's (Scholarship_Rules, Attendance_Policy, Academic_Calendar).
+- **Say:** "Two organizations, a restaurant chain and a university, with completely different documents on the same platform."
 
 ### 4.2 Cross-questions return "not found" (11:35 – 12:20)
 
 - **Do:**
-  1. On Globex's **Assistant** page, click **Open**.
-  2. Ask **B7**, Acme's question: *"I'm a 3rd year student with a GPA of 8.2. Am I eligible for the merit scholarship?"*
-- **Point at:** **NOT IN THE DOCUMENTS**: "I couldn't find the answer to that in Globex Corporation's documents…". There are no sources and no rule checks.
-- **Do:** on Acme's public page, ask **A11**, Globex's question: *"How many days of paid annual leave does an employee get?"*
-- **Point at:** "not found" for Acme. It never says 25 days, which is Globex's figure.
-- **Do:** ask both assistants **the same question**, A4 and B3: *"How do I apply for a leave of absence?"*
+  1. On Vicky's Restro's public page, ask **D13**, Acme's question: *"What is the minimum GPA for the Merit Scholarship?"*
+- **Point at:** **NOT IN THE DOCUMENTS**: "Sorry, I couldn't find the answer to that in Vicky's Restro's documents…", followed by what Vicky's Restro's assistant *can* help with. There are no sources and no rule checks, and 7.5, Acme's figure, never appears.
+- **Do:** on Acme's public page, ask *"How much does the Butter Chicken cost?"* (not in the test set).
+- **Point at:** "not found" for Acme. It never says Rs. 420, which is Vicky's Restro's price.
+- **Do:** ask both assistants **the same question**: *"Are you open on public holidays?"* (not in the test set).
 - **Point at:**
-  - Acme: students, 4 weeks before the semester, Attendance_Policy.pdf — Page 3;
-  - Globex: employees, 8 weeks ahead, unpaid, Leave_Policy.pdf — Page 3.
+  - Acme: the university is **closed** on public holidays (Christmas, New Year's Day, Good Friday…), Academic_Calendar.pdf — Page 2;
+  - Vicky's Restro: branches keep **standard hours** on public holidays, except **closed all day on 25 December** and the **morning of 1 January**, Opening_Hours_and_Holiday_Schedule.pdf — Page 4.
 - **Say:** "Same words, two different answers, each only from its own organization's documents. The organization filter is inside the retrieval SQL, so the model never even sees another organization's text. Isolation doesn't depend on the model behaving."
 
 ### 4.3 Tokens and rotation (12:20 – 12:50)
 
-- **Screen:** Acme's **Assistant** page.
+- **Screen:** Vicky's Restro's **Assistant** page.
 - **Do:**
   1. Click **Regenerate link** and confirm.
   2. Point at "New link created".
-  3. Reload the demo external page.
+  3. Reload the restaurant demo page (`demo-restaurant-page.html`).
 - **Point at:** the widget now says *"This assistant link is not valid. It may have been replaced…"*, and its input is disabled.
 - **Say:** "Rotating the token cuts off the old embed immediately, because every request checks the database. And an assistant token can never read the dashboard API."
 - **Optional:** in a terminal, show the token being refused by the dashboard API:
@@ -410,4 +429,4 @@ The question is **A7**, which needs all three decision types:
 | An answer says "not found" for a covered question | Hybrid score under the 0.20 threshold | Check `Retrieval for org … top score …` in the log; lower `RETRIEVAL_MIN_SCORE` slightly (see README → Retrieval) |
 | A different set of decisions than expected | The model's decomposition varies slightly between runs | The values are still decided by the rules. For a reliable take, rehearse with `node scripts/demo-data.mjs ask A7 A8` |
 | An upload shows **Failed** | The reason is shown in the row (e.g. Bedrock unavailable) | Delete and upload again |
-| Need a clean Acme for another take | The live account already has documents | Delete them in the dashboard, or register with another email |
+| Need a clean Vicky's Restro for another take | The live account already has documents | Delete them in the dashboard, or register with another email |
