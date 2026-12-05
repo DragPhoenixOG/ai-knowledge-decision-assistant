@@ -433,13 +433,21 @@ There are two layers:
 
 1. **Retrieval.** If the best hybrid score is below **0.20** (`RETRIEVAL_MIN_SCORE`; 0.35 with
    [local embeddings](#local-embeddings)), the
-   question counts as not covered. The visitor gets *"I couldn't find the answer to that in
-   {Organization}'s documents…"* with `outcome: NOT_IN_KNOWLEDGE_BASE`, and **neither LLM call
-   is made**.
+   question counts as not covered. The visitor gets *"Sorry, I couldn't find the answer to that in
+   {Organization}'s documents. I can help with questions about…"*, listing the organization's
+   document titles, with `outcome: NOT_IN_KNOWLEDGE_BASE`, and **neither LLM call is made**.
 2. **The answer model.** If the excerpts are related but don't contain the answer, the model
    replies exactly `NOT_IN_KNOWLEDGE_BASE` and the visitor gets the same message.
 
 "Not found" is a normal 200 response, styled neutrally, never an error.
+
+**Small talk** is answered before any search. A message that is only a greeting, thanks, a
+goodbye or "who are you?" gets a friendly reply naming the organization and the topics its
+documents cover, with no LLM call and no references. "Hi, what time do you open?" is still a
+question and goes through the normal pipeline.
+
+**References are only pages the answer cites.** An answer that cites nothing, such as one saying
+the documents don't cover part of a question, has no links.
 
 0.20 is a starting point, not a value calibrated against Titan. To calibrate it for your
 documents, `POST /api/dashboard/retrieval/preview` (with a dashboard JWT) shows every chunk's vector,

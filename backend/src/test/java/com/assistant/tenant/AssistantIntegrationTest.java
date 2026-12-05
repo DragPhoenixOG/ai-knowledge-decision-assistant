@@ -92,7 +92,7 @@ class AssistantIntegrationTest {
         }
 
         // New token works (this org has no documents yet, so: not in the knowledge base); org B untouched.
-        ask(newToken, "Hello?").andExpect(status().isOk())
+        ask(newToken, "What are your opening hours?").andExpect(status().isOk())
             .andExpect(jsonPath("$.outcome").value("NOT_IN_KNOWLEDGE_BASE"));
         mvc.perform(get("/api/public/assistants/" + newToken))
             .andExpect(status().isOk())

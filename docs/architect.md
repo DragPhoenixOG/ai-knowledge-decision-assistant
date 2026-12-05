@@ -2117,6 +2117,10 @@ max (`substring(0, max).strip() + " …"`); keeps the **last** `maxTurns` turns.
 `listener == null` for `/api/ask`; non-null for `/api/ask/stream`.
 
 ```
+2b. Small talk
+   kind = SmallTalk.classify(question)       // whole message is a greeting, thanks, goodbye or "who are you?"
+   if kind present: return smallTalk(kind)   // warm canned reply, no search, no LLM call, no references
+
 3. Retrieval
    retrieval = retrievalService.search(orgId, question, ConversationHistory.questions(history))
        EmbeddingException → throw LlmException("Could not embed the question", e)   // visitor sees LLM_UNAVAILABLE
@@ -2153,8 +2157,15 @@ max (`substring(0, max).strip() + " …"`); keeps the **last** `maxTurns` turns.
 `write(decisions, chunks, text)`: `text == null` → `llm.generateAnswer(...)`, else
 `llm.streamAnswer(..., text::append)`.
 
+`smallTalk(kind)`: message = `SmallTalk.reply(kind, organizationName, topics())`; audit with outcome
+`ANSWERED`, references `[]`; response `(message, ANSWERED, [], [])`. The log line reads "small talk,
+answered without a search".
+
+`topics()`: the organization's READY documents' filenames as readable titles (`Citations.title`),
+distinct, sorted case-insensitively. `SmallTalk.offer` lists up to 6, then "and more".
+
 `notInKnowledgeBase()`:
-- message = `I couldn't find the answer to that in <organizationName>'s documents. Try rephrasing your question, or contact <organizationName> directly.`
+- message = `Sorry, I couldn't find the answer to that in <organizationName>'s documents. I can help with questions about <topics>. You could also try rephrasing your question, or contact <organizationName> directly.`
 - audit with outcome `NOT_IN_KNOWLEDGE_BASE`, answer = message, references `[]`,
   decomposition/decisions as far as reached (null if retrieval was not relevant);
 - response `(message, NOT_IN_KNOWLEDGE_BASE, [], [])`: decisions are not returned (unexplained without a grounded answer).
@@ -2176,10 +2187,9 @@ max (`substring(0, max).strip() + " …"`); keeps the **last** `maxTurns` turns.
 
 `record Page(UUID documentId, String document, int page)`, `record Cited(String answer, List<Reference> references)`.
 
-| Method | Use | Fallback when no label matched |
-|---|---|---|
-| `cite(answer, chunks, link)` | final answer | top `FALLBACK_REFERENCES = 3` distinct retrieved pages (retrieval order), numbered 1..3; answer text unchanged |
-| `citeSoFar(answer, chunks, link)` | live (streaming) text | no references (empty list) |
+`cite(answer, chunks, link)` is used for both the live (streaming) text and the final answer. When
+no label matches, the answer text is unchanged and there are no references: a link is only ever a
+page the answer actually cites.
 
 Algorithm:
 
@@ -2423,7 +2433,7 @@ Constants: `MAX_HELD_CITATION = 160`, `MIN_MILLIS_BETWEEN_UPDATES = 40`.
 |---|---|
 | `append(piece)` (synchronized, LLM thread) | `raw += piece`; if `open` and at least 40 ms since last shown → `show()` |
 | `open()` (synchronized) | `open = true`; `show()` immediately (flushes text written while hidden) |
-| `show()` | `visible = visible(raw)`; blank → nothing; `cited = Citations.citeSoFar(visible, chunks, link)`; unchanged from last shown → nothing; else `listener.answerSoFar(cited.answer, cited.references)` and record time |
+| `show()` | `visible = visible(raw)`; blank → nothing; `cited = Citations.cite(visible, chunks, link)`; unchanged from last shown → nothing; else `listener.answerSoFar(cited.answer, cited.references)` and record time |
 
 `visible(raw)` (static):
 
