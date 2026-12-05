@@ -21,6 +21,7 @@ their results back to the LLM to explain.
 | [`docs/isolation-tests.md`](docs/isolation-tests.md) | Multi-tenant isolation tests and their results |
 | [`docs/error-handling.md`](docs/error-handling.md) | Every error code, how to trigger it, which test covers it |
 | [`docs/demo-script.md`](docs/demo-script.md) | Timed outline for the demo video |
+| [`docs/video/`](docs/video/README.md) | The recorded demo video (8:43, narrated, captioned) and its chapters |
 | [`test-data/`](test-data/README.md) | Four fictional organizations and their PDFs, three demo logins (Vicky's Restro first), 34 test questions (plus Ash Hospitality's, kept as reference data) |
 
 ---
@@ -939,5 +940,5 @@ frontend/       React dashboard and public assistant page
 embed-widget/   widget.js, its README, and a demo external page
 test-data/      demo organizations (Vicky's Restro first), their PDFs and sources, 34 test questions
 scripts/        demo-data.mjs (load data, ask questions), error-checklist.sh
-docs/           architecture, isolation tests, error handling, demo script
+docs/           architecture, isolation tests, error handling, demo script, demo video
 ```
