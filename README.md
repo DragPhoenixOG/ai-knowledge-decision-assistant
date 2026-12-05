@@ -17,6 +17,7 @@ their results back to the LLM to explain.
 | Document | What it covers |
 |---|---|
 | [`docs/architecture.md`](docs/architecture.md) | Component, sequence and data-model diagrams |
+| [`docs/architect.md`](docs/architect.md) | Low-level design: every class, table, constant, prompt, wire format and known limitation |
 | [`docs/isolation-tests.md`](docs/isolation-tests.md) | Multi-tenant isolation tests and their results |
 | [`docs/error-handling.md`](docs/error-handling.md) | Every error code, how to trigger it, which test covers it |
 | [`docs/demo-script.md`](docs/demo-script.md) | Timed outline for the demo video |
@@ -229,7 +230,8 @@ flowchart LR
 ```
 
 [`docs/architecture.md`](docs/architecture.md) has the full component diagram, sequence diagrams
-for asking and uploading, and the data model.
+for asking and uploading, and the data model. [`docs/architect.md`](docs/architect.md) goes down to
+classes, methods and constants.
 
 ### Components
 

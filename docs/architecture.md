@@ -3,7 +3,8 @@
 This page is the reference for the system's shape. It covers the components, how a request
 travels through them, where the data lives, and where the line between the language model and
 the rule engine runs. The root [README](../README.md) summarizes it, and the
-[demo script](demo-script.md) walks through it on screen.
+[demo script](demo-script.md) walks through it on screen. For classes, methods, constants and wire formats, see the
+[low-level design](architect.md).
 
 ## The system at a glance
 
