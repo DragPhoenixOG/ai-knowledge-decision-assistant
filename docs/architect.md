@@ -2117,6 +2117,10 @@ max (`substring(0, max).strip() + " …"`); keeps the **last** `maxTurns` turns.
 `listener == null` for `/api/ask`; non-null for `/api/ask/stream`.
 
 ```
+2b. Small talk
+   kind = SmallTalk.classify(question)       // whole message is a greeting, thanks, goodbye or "who are you?"
+   if kind present: return smallTalk(kind)   // warm canned reply, no search, no LLM call, no references
+
 3. Retrieval
    retrieval = retrievalService.search(orgId, question, ConversationHistory.questions(history))
        EmbeddingException → throw LlmException("Could not embed the question", e)   // visitor sees LLM_UNAVAILABLE
@@ -2153,8 +2157,15 @@ max (`substring(0, max).strip() + " …"`); keeps the **last** `maxTurns` turns.
 `write(decisions, chunks, text)`: `text == null` → `llm.generateAnswer(...)`, else
 `llm.streamAnswer(..., text::append)`.
 
+`smallTalk(kind)`: message = `SmallTalk.reply(kind, organizationName, topics())`; audit with outcome
+`ANSWERED`, references `[]`; response `(message, ANSWERED, [], [])`. The log line reads "small talk,
+answered without a search".
+
+`topics()`: the organization's READY documents' filenames as readable titles (`Citations.title`),
+distinct, sorted case-insensitively. `SmallTalk.offer` lists up to 6, then "and more".
+
 `notInKnowledgeBase()`:
-- message = `I couldn't find the answer to that in <organizationName>'s documents. Try rephrasing your question, or contact <organizationName> directly.`
+- message = `Sorry, I couldn't find the answer to that in <organizationName>'s documents. I can help with questions about <topics>. You could also try rephrasing your question, or contact <organizationName> directly.`
 - audit with outcome `NOT_IN_KNOWLEDGE_BASE`, answer = message, references `[]`,
   decomposition/decisions as far as reached (null if retrieval was not relevant);
 - response `(message, NOT_IN_KNOWLEDGE_BASE, [], [])`: decisions are not returned (unexplained without a grounded answer).
@@ -2176,10 +2187,9 @@ max (`substring(0, max).strip() + " …"`); keeps the **last** `maxTurns` turns.
 
 `record Page(UUID documentId, String document, int page)`, `record Cited(String answer, List<Reference> references)`.
 
-| Method | Use | Fallback when no label matched |
-|---|---|---|
-| `cite(answer, chunks, link)` | final answer | top `FALLBACK_REFERENCES = 3` distinct retrieved pages (retrieval order), numbered 1..3; answer text unchanged |
-| `citeSoFar(answer, chunks, link)` | live (streaming) text | no references (empty list) |
+`cite(answer, chunks, link)` is used for both the live (streaming) text and the final answer. When
+no label matches, the answer text is unchanged and there are no references: a link is only ever a
+page the answer actually cites.
 
 Algorithm:
 
@@ -2423,7 +2433,7 @@ Constants: `MAX_HELD_CITATION = 160`, `MIN_MILLIS_BETWEEN_UPDATES = 40`.
 |---|---|
 | `append(piece)` (synchronized, LLM thread) | `raw += piece`; if `open` and at least 40 ms since last shown → `show()` |
 | `open()` (synchronized) | `open = true`; `show()` immediately (flushes text written while hidden) |
-| `show()` | `visible = visible(raw)`; blank → nothing; `cited = Citations.citeSoFar(visible, chunks, link)`; unchanged from last shown → nothing; else `listener.answerSoFar(cited.answer, cited.references)` and record time |
+| `show()` | `visible = visible(raw)`; blank → nothing; `cited = Citations.cite(visible, chunks, link)`; unchanged from last shown → nothing; else `listener.answerSoFar(cited.answer, cited.references)` and record time |
 
 `visible(raw)` (static):
 
@@ -3410,12 +3420,12 @@ retrieval SQL and the real rule engine. Only the AI services are replaced, by of
 |---|---|---|
 | Boot and schema | `HealthEndpointIntegrationTest` (1), `SchemaIntegrationTest` (4) | The app starts against the database. Flyway's schema matches the JPA mappings, document lookup is organization-scoped, and the composite foreign key rejects a chunk filed under another organization. |
 | Auth and tenancy | `AuthAndTenantIsolationIntegrationTest` (5), `AssistantIntegrationTest` (4), `MultiTenantIsolationIntegrationTest` (6), `RetrievalIsolationIntegrationTest` (3) | Each JWT sees only its organization. Forged, expired and assistant tokens are rejected. Token rotation kills the old token at once. Retrieval never reads another organization's chunks. See [`isolation-tests.md`](isolation-tests.md). |
-| Knowledge base | `DocumentUploadIntegrationTest` (8), `TextChunkerTest` (3), `BedrockEmbeddingClientTest` (5), `LocalEmbeddingClientTest` (5), `LocalEmbeddingRetrievalIntegrationTest` (5), `PublicDocumentLinksTest` (3) | Upload to `READY`, every limit with its code, delete, failures ending in `FAILED`. Chunking rules. Embedding request and response formats. Retrieval quality with the real local model on all three organizations. Signing and expiry of cited-page links. |
+| Knowledge base | `DocumentUploadIntegrationTest` (8), `TextChunkerTest` (3), `BedrockEmbeddingClientTest` (5), `LocalEmbeddingClientTest` (5), `LocalEmbeddingRetrievalIntegrationTest` (5), `PublicDocumentLinksTest` (3) | Upload to `READY`, every limit with its code, delete, failures ending in `FAILED`. Chunking rules. Embedding request and response formats. Retrieval quality with the real local model on all four organizations. Signing and expiry of cited-page links. |
 | LLM clients | `BedrockLlmClientTest` (4), `OpenAiCompatibleLlmClientTest` (21), `DecompositionParserTest` (3) | Exact request bodies, stop reasons, refusals, truncation, the retry policy, the schema fallback, streaming (pieces before the end, stalls, servers that ignore `stream`), and lenient parsing |
 | System 1 | `DecisionOrchestratorTest` (3), `MeritScholarshipEligibilityRuleTest` (3), `PolicyCategoryRuleTest` (2), `ScholarshipStrengthScoreRuleTest` (2) | Each rule's logic in isolation. The orchestrator runs decisions in parallel with no LLM in reach, and isolates a failing rule. |
 | Pipeline | `AskPipelineIntegrationTest` (16), `CitationsTest` (4), `ConversationHistoryTest` (4), `LiveAnswerTest` (6) | The whole question flow over HTTP and its audit rows; the parallel answer; streaming events; citation numbering; history cleaning; what a streamed answer may show |
 | Failures | `ErrorHandlingChecklistIntegrationTest` (9), `GlobalExceptionHandlerTest` (parameterized), `BedrockFaultsIntegrationTest` (10) | Every error case in the assignment returns `{"error","message"}` with the right status and no internals. Bedrock faults go through the real SDK retry strategy. |
-| Test data | `TestDataIntegrationTest` (5) | The committed PDFs and the 19 test questions, end to end: pages, outcomes, citations and decisions |
+| Test data | `TestDataIntegrationTest` (5) | The committed PDFs and the 34 test questions, end to end: pages, outcomes, citations and decisions |
 
 `TestAssistantApplication` (`./mvnw spring-boot:test-run`) starts the real app with the fakes,
 for working on the UI without AWS.

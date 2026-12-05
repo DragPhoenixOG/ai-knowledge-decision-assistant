@@ -46,8 +46,8 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 
 /**
- * The committed test data, end to end. Uploads the real PDFs from test-data/org-a
- * and test-data/org-b into two fresh organizations and asks every question in
+ * The committed test data, end to end. Uploads the real PDFs from test-data/org-a,
+ * test-data/org-b and test-data/org-d into three fresh organizations and asks every question in
  * test-data/test-questions.json.
  *
  * <p>Runs with the offline AI fakes, so it only checks what is deterministic without a model:
@@ -66,10 +66,16 @@ class TestDataIntegrationTest {
     private static final Path TEST_DATA = locateTestData();
     private static final Path STORAGE_ROOT = createTempDir();
 
-    /** Page counts of the committed PDFs, as described in test-data/org-a and org-b README.md. */
-    private static final Map<String, Integer> PAGE_COUNTS = Map.of(
-        "Academic_Calendar.pdf", 2, "Attendance_Policy.pdf", 3, "Scholarship_Rules.pdf", 5,
-        "Expense_Policy.pdf", 3, "Leave_Policy.pdf", 3, "Remote_Work_Policy.pdf", 2);
+    /** Page counts of the committed PDFs, as described in test-data/org-a, org-b and org-d. */
+    private static final Map<String, Integer> PAGE_COUNTS = Map.ofEntries(
+        Map.entry("Academic_Calendar.pdf", 2), Map.entry("Attendance_Policy.pdf", 3),
+        Map.entry("Scholarship_Rules.pdf", 5), Map.entry("Expense_Policy.pdf", 3),
+        Map.entry("Leave_Policy.pdf", 3), Map.entry("Remote_Work_Policy.pdf", 2),
+        Map.entry("Menu_and_Pricing.pdf", 10), Map.entry("Reservation_and_Seating_Policy.pdf", 10),
+        Map.entry("Delivery_and_Takeaway_Policy.pdf", 10), Map.entry("Allergen_and_Dietary_Information.pdf", 10),
+        Map.entry("Staff_Handbook.pdf", 10), Map.entry("Health_and_Hygiene_Standards.pdf", 10),
+        Map.entry("Refund_and_Complaint_Policy.pdf", 10), Map.entry("Loyalty_Program_and_Promotions.pdf", 10),
+        Map.entry("Supplier_and_Procurement_Policy.pdf", 10), Map.entry("Opening_Hours_and_Holiday_Schedule.pdf", 10));
 
     /** A phrase that occurs on exactly one page of a document. One per page of every PDF. */
     private record PageFact(String document, int page, String phrase) {
@@ -93,7 +99,17 @@ class TestDataIntegrationTest {
         new PageFact("Remote_Work_Policy.pdf", 2, "home office allowance of €300"),
         new PageFact("Expense_Policy.pdf", 1, "within 30 days"),
         new PageFact("Expense_Policy.pdf", 2, "€50 per day"),
-        new PageFact("Expense_Policy.pdf", 3, "€1,000.01 to €5,000"));
+        new PageFact("Expense_Policy.pdf", 3, "€1,000.01 to €5,000"),
+        new PageFact("Menu_and_Pricing.pdf", 4, "Rs. 420"),
+        new PageFact("Reservation_and_Seating_Policy.pdf", 4, "deposit of"),
+        new PageFact("Delivery_and_Takeaway_Policy.pdf", 2, "minimum order for delivery"),
+        new PageFact("Allergen_and_Dietary_Information.pdf", 2, "common food-safety practice"),
+        new PageFact("Staff_Handbook.pdf", 6, "within 24 hours"),
+        new PageFact("Health_and_Hygiene_Standards.pdf", 2, "5°C or below"),
+        new PageFact("Refund_and_Complaint_Policy.pdf", 4, "Shift Manager"),
+        new PageFact("Loyalty_Program_and_Promotions.pdf", 2, "1 point for every"),
+        new PageFact("Supplier_and_Procurement_Policy.pdf", 8, "within 2 hours"),
+        new PageFact("Opening_Hours_and_Holiday_Schedule.pdf", 1, "11:00 am to 11:00 pm"));
 
     @DynamicPropertySource
     static void storage(DynamicPropertyRegistry registry) {
@@ -215,7 +231,7 @@ class TestDataIntegrationTest {
         List<Question> withDecisions = questionSet.questions().stream()
             .filter(q -> !q.expect().decisions().isEmpty() && !q.id().equals("B6")).toList();
         assertThat(withDecisions).extracting(Question::id)
-            .containsExactlyInAnyOrder("A3", "A5", "A6", "A7", "A8", "A9", "B2");
+            .containsExactlyInAnyOrder("D3", "D5", "D6", "D10", "D12", "A3", "A5", "A6", "A7", "A8", "A9", "B2");
 
         for (Question q : withDecisions) {
             JsonNode response = ask(orgs.get(q.org()), q.question());
@@ -238,7 +254,8 @@ class TestDataIntegrationTest {
     @Test
     void questionsNeitherKnowledgeBaseCoversAreNotFound() throws Exception {
         // A12: nobody's documents. B7: only Acme's documents cover it, and B7 is asked to Globex.
-        for (String id : List.of("A12", "B7")) {
+        // D13: only Acme's documents cover it, and D13 is asked to Vicky's Restro. D14: nobody's.
+        for (String id : List.of("A12", "B7", "D13", "D14")) {
             Question q = question(id);
             JsonNode response = ask(orgs.get(q.org()), q.question());
             assertThat(response.path("outcome").asText()).as(id).isEqualTo("NOT_IN_KNOWLEDGE_BASE");
@@ -254,21 +271,24 @@ class TestDataIntegrationTest {
             spec.name(), "testdata-" + UUID.randomUUID() + "@example.test", "a-long-test-password"));
         UUID id = auth.organization().id();
         Map<String, UUID> documents = new LinkedHashMap<>();
+        List<Path> pdfs;
         try (Stream<Path> files = Files.list(TEST_DATA.resolve(spec.folder()))) {
-            for (Path pdf : files.filter(f -> f.toString().endsWith(".pdf")).sorted().toList()) {
-                String filename = pdf.getFileName().toString();
-                String body = mvc.perform(multipart("/api/dashboard/documents")
-                        .file(new MockMultipartFile("file", filename, "application/pdf", Files.readAllBytes(pdf)))
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + auth.accessToken()))
-                    .andExpect(status().isCreated())
-                    .andReturn().getResponse().getContentAsString();
-                JsonNode document = json.readTree(body);
-                assertThat(document.path("status").asText()).as(filename).isEqualTo("READY");
-                assertThat(document.path("pageCount").asInt()).as(filename).isEqualTo(PAGE_COUNTS.get(filename));
-                documents.put(filename, UUID.fromString(document.path("id").asText()));
-            }
+            pdfs = files.filter(f -> f.toString().endsWith(".pdf")).sorted().toList();
         }
-        assertThat(documents).as(spec.folder()).hasSize(3);
+        for (Path pdf : pdfs) {
+            String filename = pdf.getFileName().toString();
+            String body = mvc.perform(multipart("/api/dashboard/documents")
+                    .file(new MockMultipartFile("file", filename, "application/pdf", Files.readAllBytes(pdf)))
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + auth.accessToken()))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+            JsonNode document = json.readTree(body);
+            assertThat(document.path("status").asText()).as(filename).isEqualTo("READY");
+            assertThat(document.path("pageCount").asInt()).as(filename).isEqualTo(PAGE_COUNTS.get(filename));
+            documents.put(filename, UUID.fromString(document.path("id").asText()));
+        }
+        // Every PDF found on disk was uploaded and came back READY, none lost or duplicated.
+        assertThat(documents).as(spec.folder()).hasSize(pdfs.size());
         return new Org(id, spec.name(), assistantService.getForOrganization(id).token(), Map.copyOf(documents));
     }
 

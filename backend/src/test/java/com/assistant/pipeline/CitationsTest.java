@@ -42,7 +42,7 @@ class CitationsTest {
     }
 
     @Test
-    void pageNumbersMustMatchExactlyAndAnUncitedAnswerFallsBackToTheTopPages() {
+    void pageNumbersMustMatchExactlyAndAnUncitedAnswerHasNoReferences() {
         // "Page 1" is not page 12.
         Cited cited = cite("See Attendance_Policy.pdf — Page 1 and Scholarship_Rules.pdf — Page 2.");
         assertThat(cited.answer()).isEqualTo("See Attendance_Policy.pdf — Page 1 and [1].");
@@ -51,11 +51,7 @@ class CitationsTest {
 
         Cited uncited = cite("Yes, you can.");
         assertThat(uncited.answer()).isEqualTo("Yes, you can.");
-        assertThat(uncited.references()).extracting(Reference::number, Reference::document, Reference::page)
-            .containsExactly(
-                org.assertj.core.groups.Tuple.tuple(1, "Scholarship_Rules.pdf", 1),
-                org.assertj.core.groups.Tuple.tuple(2, "Scholarship_Rules.pdf", 2),
-                org.assertj.core.groups.Tuple.tuple(3, "Attendance_Policy.pdf", 12));
+        assertThat(uncited.references()).isEmpty();
     }
 
     @Test

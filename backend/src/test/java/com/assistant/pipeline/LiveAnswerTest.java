@@ -79,6 +79,6 @@ class LiveAnswerTest {
 
         assertThat(shown).singleElement().satisfies(s -> assertThat(s.references()).isEmpty());
         assertThat(Citations.cite("Breakfast is from 07:00", CHUNKS, page -> "u").references())
-            .as("the finished answer still falls back to the best pages").hasSize(1);
+            .as("nor for the finished answer").isEmpty();
     }
 }

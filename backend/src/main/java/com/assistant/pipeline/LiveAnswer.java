@@ -68,7 +68,7 @@ final class LiveAnswer {
         if (visible.isBlank()) {
             return;
         }
-        Citations.Cited cited = Citations.citeSoFar(visible, chunks, link);
+        Citations.Cited cited = Citations.cite(visible, chunks, link);
         if (cited.answer().equals(shown)) {
             return;
         }

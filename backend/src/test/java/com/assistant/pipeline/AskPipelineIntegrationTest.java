@@ -262,8 +262,28 @@ class AskPipelineIntegrationTest {
         QaLog row = onlyQaLogRow();
         assertThat(row.getDecompositionJson()).isNull();
         assertThat(row.getDecisionsJson()).isNull();
-        assertThat(row.getAnswer()).contains("couldn't find the answer").contains("Acme University");
+        assertThat(row.getAnswer()).contains("couldn't find the answer").contains("Acme University")
+            .as("says what can be asked instead").contains("Attendance Policy");
         assertUsage(1, 0, 1);
+    }
+
+    @Test
+    void aGreetingIsAnsweredWarmlyWithoutASearchTheLlmOrReferences() throws Exception {
+        ask(acmeToken, "Hi there! 👋")
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.outcome").value("ANSWERED"))
+            .andExpect(jsonPath("$.answer").value(Matchers.startsWith("Hello, and welcome to Acme University!")))
+            .andExpect(jsonPath("$.answer").value(Matchers.containsString("Attendance Policy")))
+            .andExpect(jsonPath("$.references").isEmpty())
+            .andExpect(jsonPath("$.decisionsUsed").isEmpty());
+
+        ask(acmeToken, "thanks so much")
+            .andExpect(jsonPath("$.answer").value(Matchers.startsWith("You're welcome!")))
+            .andExpect(jsonPath("$.references").isEmpty());
+
+        assertThat(fakeLlm.understandCalls()).isZero();
+        assertThat(fakeLlm.answerCalls()).isZero();
+        assertUsage(2, 2, 0);
     }
 
     @Test

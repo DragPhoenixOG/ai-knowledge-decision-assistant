@@ -1,10 +1,13 @@
 #!/usr/bin/env node
 // Loads the test data into a running backend and asks the test questions.
 //
-//   node scripts/demo-data.mjs setup            # create both demo organizations, upload their PDFs
-//   node scripts/demo-data.mjs setup globex     # only this one (keys from test-questions.json)
+//   node scripts/demo-data.mjs setup            # create all demo organizations, upload their PDFs
+//   node scripts/demo-data.mjs setup vickys     # only this one (keys from test-questions.json)
 //   node scripts/demo-data.mjs ask              # ask every question in test-data/test-questions.json
-//   node scripts/demo-data.mjs ask A5 A7 B3     # ask only these
+//   node scripts/demo-data.mjs ask D1 A5 A7 B3  # ask only these
+//
+// Vicky's Restro (vickys) is the main demo organization and is listed first. Acme (acme) and
+// Globex (globex) are the original two, kept for their multi-condition decision questions.
 //
 // Options: --api <url> (default $API_BASE_URL or http://localhost:8080), --full (print whole
 // answers). Needs Node 20+ and nothing else. `setup` is idempotent: it logs in if the
@@ -116,7 +119,9 @@ function describeDecision(d) {
   return `${d.name} = ${value}  [${d.rule ?? 'no rule'}] ${d.reason ?? ''}`
 }
 
-const OFFLINE_ANSWER = '[Offline test answer]'
+// The fake LLM prefixes every offline answer with one of these two markers (see FakeLlmClient).
+const OFFLINE_ANSWER_PREFIXES = ['[Offline test answer]', '[Offline test answer from the decisions]']
+const isOffline = (answer) => OFFLINE_ANSWER_PREFIXES.some((p) => answer.startsWith(p))
 
 /** Compares a response with the question's expectations. Returns a list of differences. */
 function check(q, response, orgFiles) {
@@ -144,7 +149,7 @@ function check(q, response, orgFiles) {
     differences.push('decisions returned with a "not in the knowledge base" answer')
   }
   // The offline fakes quote an excerpt instead of answering, so their wording isn't checked.
-  if (!response.answer.startsWith(OFFLINE_ANSWER)) {
+  if (!isOffline(response.answer)) {
     for (const text of expect.mentions) {
       if (!response.answer.toLowerCase().includes(text.toLowerCase())) differences.push(`answer doesn't mention "${text}"`)
     }
@@ -178,7 +183,7 @@ async function ask() {
       differing.push(q.id)
       continue
     }
-    offline ||= data.answer.startsWith(OFFLINE_ANSWER)
+    offline ||= isOffline(data.answer)
     const refs = data.references.map((r) => `${r.document} p${r.page}`).join(', ') || 'no references'
     console.log(`-> ${data.outcome} · ${refs} · ${seconds} s`)
     for (const d of data.decisionsUsed) console.log(`   ${describeDecision(d)}`)
@@ -207,7 +212,7 @@ try {
   if (command === 'setup') await setup()
   else if (command === 'ask') await ask()
   else {
-    console.log('Usage: node scripts/demo-data.mjs setup [acme|globex] | ask [IDs...] [--api URL] [--full]')
+    console.log('Usage: node scripts/demo-data.mjs setup [vickys|acme|globex] | ask [IDs...] [--api URL] [--full]')
     process.exitCode = 2
   }
 } catch (e) {

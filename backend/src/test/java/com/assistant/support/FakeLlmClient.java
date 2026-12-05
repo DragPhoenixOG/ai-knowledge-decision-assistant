@@ -40,7 +40,8 @@ public class FakeLlmClient implements LlmClient {
     private static final Pattern ACTIVITIES = Pattern.compile("\\b(\\d+) (?:extracurricular|clubs?|societies|activities)");
     private static final Pattern NEGATED_SPORTS = Pattern.compile("(?:no|not|don't|do not|without)[^.]{0,30}sports scholarship");
     private static final Set<String> TOPIC_WORDS = Set.of("scholarship", "gpa", "attendance", "exam", "fee", "fees",
-        "tuition", "leave", "expense", "remote", "misconduct", "penalty", "plagiarism", "appeal", "refund", "course", "grade");
+        "tuition", "leave", "expense", "remote", "misconduct", "penalty", "plagiarism", "appeal", "refund", "course",
+        "grade", "harassment", "allergy", "complaint", "sourcing");
 
     /** How an answer written without decisions starts. */
     public static final String PLAIN_ANSWER_PREFIX = "[Offline test answer] ";

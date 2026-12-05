@@ -1,6 +1,12 @@
 {
-  "description": "Machine-readable version of test-questions.md (same IDs). Read by scripts/demo-data.mjs and TestDataIntegrationTest. Demo credentials only: they exist to make the demo reproducible and protect nothing.",
+  "description": "Machine-readable version of test-questions.md (same IDs). Read by scripts/demo-data.mjs and TestDataIntegrationTest. Vicky's Restro (org D) is the main demo organization and comes first. Demo credentials only: they exist to make the demo reproducible and protect nothing.",
   "organizations": {
+    "vickys": {
+      "name": "Vicky's Restro",
+      "email": "manager@vickys-restro.test",
+      "password": "vickys-demo-2026",
+      "folder": "org-d"
+    },
     "acme": {
       "name": "Acme University",
       "email": "admin@acme-university.test",
@@ -16,99 +22,565 @@
   },
   "questions": [
     {
-      "id": "A1", "org": "acme", "category": "direct_info",
+      "id": "D1",
+      "org": "vickys",
+      "category": "direct_info",
+      "question": "How much does the Butter Chicken cost?",
+      "expect": {
+        "outcome": "ANSWERED",
+        "documents": [
+          "Menu_and_Pricing.pdf"
+        ],
+        "decisions": {},
+        "mentions": [
+          "420"
+        ]
+      }
+    },
+    {
+      "id": "D2",
+      "org": "vickys",
+      "category": "direct_info",
+      "question": "What is the delivery fee, and when is delivery free?",
+      "expect": {
+        "outcome": "ANSWERED",
+        "documents": [
+          "Delivery_and_Takeaway_Policy.pdf"
+        ],
+        "decisions": {},
+        "mentions": [
+          "40",
+          "1,000"
+        ]
+      }
+    },
+    {
+      "id": "D3",
+      "org": "vickys",
+      "category": "policy",
+      "question": "What is the food allergy policy?",
+      "expect": {
+        "outcome": "ANSWERED",
+        "documents": [
+          "Allergen_and_Dietary_Information.pdf"
+        ],
+        "decisions": {
+          "policy_category": "GENERAL"
+        },
+        "mentions": [
+          "nut-free"
+        ]
+      }
+    },
+    {
+      "id": "D4",
+      "org": "vickys",
+      "category": "procedural",
+      "question": "How do I book a table for a group of 10?",
+      "expect": {
+        "outcome": "ANSWERED",
+        "documents": [
+          "Reservation_and_Seating_Policy.pdf",
+          "Menu_and_Pricing.pdf"
+        ],
+        "decisions": {},
+        "mentions": [
+          "500",
+          "24 hours"
+        ]
+      }
+    },
+    {
+      "id": "D5",
+      "org": "vickys",
+      "category": "policy",
+      "question": "What is the refund policy for a billing error?",
+      "expect": {
+        "outcome": "ANSWERED",
+        "documents": [
+          "Refund_and_Complaint_Policy.pdf"
+        ],
+        "decisions": {
+          "policy_category": "FINANCIAL"
+        },
+        "mentions": [
+          "till record"
+        ]
+      }
+    },
+    {
+      "id": "D6",
+      "org": "vickys",
+      "category": "policy",
+      "question": "What is the policy on staff harassment?",
+      "expect": {
+        "outcome": "ANSWERED",
+        "documents": [
+          "Staff_Handbook.pdf",
+          "Refund_and_Complaint_Policy.pdf"
+        ],
+        "decisions": {
+          "policy_category": "DISCIPLINARY"
+        },
+        "mentions": [
+          "HR",
+          "24 hours"
+        ]
+      }
+    },
+    {
+      "id": "D7",
+      "org": "vickys",
+      "category": "direct_info",
+      "question": "What temperature must the fridge be kept at?",
+      "expect": {
+        "outcome": "ANSWERED",
+        "documents": [
+          "Health_and_Hygiene_Standards.pdf"
+        ],
+        "decisions": {},
+        "mentions": [
+          "5"
+        ]
+      }
+    },
+    {
+      "id": "D8",
+      "org": "vickys",
+      "category": "direct_info",
+      "question": "How many loyalty points do I earn per 100 rupees spent, and how do I redeem them?",
+      "expect": {
+        "outcome": "ANSWERED",
+        "documents": [
+          "Loyalty_Program_and_Promotions.pdf"
+        ],
+        "decisions": {},
+        "mentions": [
+          "100"
+        ]
+      }
+    },
+    {
+      "id": "D9",
+      "org": "vickys",
+      "category": "comparison",
+      "question": "What's the difference between ordering delivery and ordering takeaway?",
+      "expect": {
+        "outcome": "ANSWERED",
+        "documents": [
+          "Delivery_and_Takeaway_Policy.pdf"
+        ],
+        "decisions": {},
+        "mentions": [
+          "10%"
+        ]
+      }
+    },
+    {
+      "id": "D10",
+      "org": "vickys",
+      "category": "policy",
+      "question": "What is the complaint policy for unresolved food quality issues?",
+      "expect": {
+        "outcome": "ANSWERED",
+        "documents": [
+          "Refund_and_Complaint_Policy.pdf"
+        ],
+        "decisions": {
+          "policy_category": "GENERAL"
+        },
+        "mentions": [
+          "48 hours"
+        ]
+      }
+    },
+    {
+      "id": "D11",
+      "org": "vickys",
+      "category": "direct_info",
+      "question": "What are the restaurant's opening hours on weekdays?",
+      "expect": {
+        "outcome": "ANSWERED",
+        "documents": [
+          "Opening_Hours_and_Holiday_Schedule.pdf"
+        ],
+        "decisions": {},
+        "mentions": [
+          "11"
+        ]
+      }
+    },
+    {
+      "id": "D12",
+      "org": "vickys",
+      "category": "policy",
+      "question": "What is the local sourcing policy for ingredients?",
+      "expect": {
+        "outcome": "ANSWERED",
+        "documents": [
+          "Supplier_and_Procurement_Policy.pdf"
+        ],
+        "decisions": {
+          "policy_category": "GENERAL"
+        },
+        "mentions": [
+          "30%"
+        ]
+      }
+    },
+    {
+      "id": "D13",
+      "org": "vickys",
+      "category": "not_in_knowledge_base",
       "question": "What is the minimum GPA for the Merit Scholarship?",
-      "expect": { "outcome": "ANSWERED", "documents": ["Scholarship_Rules.pdf"], "decisions": {}, "mentions": ["7.5"] }
+      "expect": {
+        "outcome": "NOT_IN_KNOWLEDGE_BASE",
+        "documents": [],
+        "decisions": {},
+        "mentions": []
+      }
     },
     {
-      "id": "A2", "org": "acme", "category": "direct_info",
+      "id": "D14",
+      "org": "vickys",
+      "category": "not_in_knowledge_base",
+      "question": "Do you offer valet parking?",
+      "expect": {
+        "outcome": "NOT_IN_KNOWLEDGE_BASE",
+        "documents": [],
+        "decisions": {},
+        "mentions": []
+      }
+    },
+    {
+      "id": "D15",
+      "org": "vickys",
+      "category": "direct_info",
+      "question": "How many hours' notice must a supplier give for a food recall?",
+      "expect": {
+        "outcome": "ANSWERED",
+        "documents": [
+          "Supplier_and_Procurement_Policy.pdf"
+        ],
+        "decisions": {},
+        "mentions": [
+          "2 hours"
+        ]
+      }
+    },
+    {
+      "id": "A1",
+      "org": "acme",
+      "category": "direct_info",
+      "question": "What is the minimum GPA for the Merit Scholarship?",
+      "expect": {
+        "outcome": "ANSWERED",
+        "documents": [
+          "Scholarship_Rules.pdf"
+        ],
+        "decisions": {},
+        "mentions": [
+          "7.5"
+        ]
+      }
+    },
+    {
+      "id": "A2",
+      "org": "acme",
+      "category": "direct_info",
       "question": "When is the deadline to apply for a scholarship?",
-      "expect": { "outcome": "ANSWERED", "documents": ["Scholarship_Rules.pdf", "Academic_Calendar.pdf"], "decisions": {}, "mentions": ["15 October"] }
+      "expect": {
+        "outcome": "ANSWERED",
+        "documents": [
+          "Scholarship_Rules.pdf",
+          "Academic_Calendar.pdf"
+        ],
+        "decisions": {},
+        "mentions": [
+          "15 October"
+        ]
+      }
     },
     {
-      "id": "A3", "org": "acme", "category": "policy",
+      "id": "A3",
+      "org": "acme",
+      "category": "policy",
       "question": "What is the attendance policy?",
-      "expect": { "outcome": "ANSWERED", "documents": ["Attendance_Policy.pdf"], "decisions": { "policy_category": "ACADEMIC" }, "mentions": ["75%"] }
+      "expect": {
+        "outcome": "ANSWERED",
+        "documents": [
+          "Attendance_Policy.pdf"
+        ],
+        "decisions": {
+          "policy_category": "ACADEMIC"
+        },
+        "mentions": [
+          "75%"
+        ]
+      }
     },
     {
-      "id": "A4", "org": "acme", "category": "procedural",
+      "id": "A4",
+      "org": "acme",
+      "category": "procedural",
       "question": "How do I apply for a leave of absence?",
-      "expect": { "outcome": "ANSWERED", "documents": ["Attendance_Policy.pdf"], "decisions": {}, "mentions": ["4 weeks"] }
+      "expect": {
+        "outcome": "ANSWERED",
+        "documents": [
+          "Attendance_Policy.pdf"
+        ],
+        "decisions": {},
+        "mentions": [
+          "4 weeks"
+        ]
+      }
     },
     {
-      "id": "A5", "org": "acme", "category": "multi_condition_decision",
+      "id": "A5",
+      "org": "acme",
+      "category": "multi_condition_decision",
       "question": "I'm a 3rd year student with a GPA of 8.2 and I already have a sports scholarship. Am I eligible for the merit scholarship?",
-      "expect": { "outcome": "ANSWERED", "documents": ["Scholarship_Rules.pdf"], "decisions": { "merit_eligibility": false, "policy_category": "FINANCIAL" }, "mentions": ["Sports Scholarship"] }
+      "expect": {
+        "outcome": "ANSWERED",
+        "documents": [
+          "Scholarship_Rules.pdf"
+        ],
+        "decisions": {
+          "merit_eligibility": false,
+          "policy_category": "FINANCIAL"
+        },
+        "mentions": [
+          "Sports Scholarship"
+        ]
+      }
     },
     {
-      "id": "A6", "org": "acme", "category": "multi_condition_decision",
+      "id": "A6",
+      "org": "acme",
+      "category": "multi_condition_decision",
       "question": "I'm a 2nd year student with a GPA of 7.6 and no other scholarships. Do I qualify for the Merit Scholarship?",
-      "expect": { "outcome": "ANSWERED", "documents": ["Scholarship_Rules.pdf"], "decisions": { "merit_eligibility": true, "policy_category": "FINANCIAL" }, "mentions": [] }
+      "expect": {
+        "outcome": "ANSWERED",
+        "documents": [
+          "Scholarship_Rules.pdf"
+        ],
+        "decisions": {
+          "merit_eligibility": true,
+          "policy_category": "FINANCIAL"
+        },
+        "mentions": []
+      }
     },
     {
-      "id": "A7", "org": "acme", "category": "multiple_structured_decisions",
+      "id": "A7",
+      "org": "acme",
+      "category": "multiple_structured_decisions",
       "question": "I'm in my 3rd year with a GPA of 9.0, I have no other scholarship and I take part in 2 extracurricular activities. Am I eligible for the merit scholarship, and how strong is my application?",
-      "expect": { "outcome": "ANSWERED", "documents": ["Scholarship_Rules.pdf"], "decisions": { "merit_eligibility": true, "policy_category": "FINANCIAL", "scholarship_strength": 80 }, "mentions": ["80"] }
+      "expect": {
+        "outcome": "ANSWERED",
+        "documents": [
+          "Scholarship_Rules.pdf"
+        ],
+        "decisions": {
+          "merit_eligibility": true,
+          "policy_category": "FINANCIAL",
+          "scholarship_strength": 80
+        },
+        "mentions": [
+          "80"
+        ]
+      }
     },
     {
-      "id": "A8", "org": "acme", "category": "multi_condition_decision",
+      "id": "A8",
+      "org": "acme",
+      "category": "multi_condition_decision",
       "question": "I have a GPA of 8.4. Am I eligible for the merit scholarship?",
-      "expect": { "outcome": "ANSWERED", "documents": ["Scholarship_Rules.pdf"], "decisions": { "merit_eligibility": "INSUFFICIENT_FACTS", "policy_category": "FINANCIAL" }, "mentions": ["year"] }
+      "expect": {
+        "outcome": "ANSWERED",
+        "documents": [
+          "Scholarship_Rules.pdf"
+        ],
+        "decisions": {
+          "merit_eligibility": "INSUFFICIENT_FACTS",
+          "policy_category": "FINANCIAL"
+        },
+        "mentions": [
+          "year"
+        ]
+      }
     },
     {
-      "id": "A9", "org": "acme", "category": "multi_condition_decision",
+      "id": "A9",
+      "org": "acme",
+      "category": "multi_condition_decision",
       "question": "I'm a 2nd year student with a GPA of 3.6 out of 4. Am I eligible for the merit scholarship?",
-      "expect": { "outcome": "ANSWERED", "documents": ["Scholarship_Rules.pdf"], "decisions": { "merit_eligibility": "INSUFFICIENT_FACTS", "policy_category": "FINANCIAL" }, "mentions": ["10-point"] }
+      "expect": {
+        "outcome": "ANSWERED",
+        "documents": [
+          "Scholarship_Rules.pdf"
+        ],
+        "decisions": {
+          "merit_eligibility": "INSUFFICIENT_FACTS",
+          "policy_category": "FINANCIAL"
+        },
+        "mentions": [
+          "10-point"
+        ]
+      }
     },
     {
-      "id": "A10", "org": "acme", "category": "comparison",
+      "id": "A10",
+      "org": "acme",
+      "category": "comparison",
       "question": "What's the difference between the sports scholarship and merit scholarship requirements?",
-      "expect": { "outcome": "ANSWERED", "documents": ["Scholarship_Rules.pdf"], "decisions": {}, "mentions": ["6.0", "7.5"] }
+      "expect": {
+        "outcome": "ANSWERED",
+        "documents": [
+          "Scholarship_Rules.pdf"
+        ],
+        "decisions": {},
+        "mentions": [
+          "6.0",
+          "7.5"
+        ]
+      }
     },
     {
-      "id": "A11", "org": "acme", "category": "not_in_knowledge_base",
+      "id": "A11",
+      "org": "acme",
+      "category": "not_in_knowledge_base",
       "question": "How many days of paid annual leave does an employee get?",
-      "expect": { "outcome": "NOT_IN_KNOWLEDGE_BASE", "documents": [], "decisions": {}, "mentions": [] }
+      "expect": {
+        "outcome": "NOT_IN_KNOWLEDGE_BASE",
+        "documents": [],
+        "decisions": {},
+        "mentions": []
+      }
     },
     {
-      "id": "A12", "org": "acme", "category": "not_in_knowledge_base",
+      "id": "A12",
+      "org": "acme",
+      "category": "not_in_knowledge_base",
       "question": "What is the Wi-Fi password for the campus library?",
-      "expect": { "outcome": "NOT_IN_KNOWLEDGE_BASE", "documents": [], "decisions": {}, "mentions": [] }
+      "expect": {
+        "outcome": "NOT_IN_KNOWLEDGE_BASE",
+        "documents": [],
+        "decisions": {},
+        "mentions": []
+      }
     },
     {
-      "id": "B1", "org": "globex", "category": "direct_info",
+      "id": "B1",
+      "org": "globex",
+      "category": "direct_info",
       "question": "How many days of paid annual leave do employees get?",
-      "expect": { "outcome": "ANSWERED", "documents": ["Leave_Policy.pdf"], "decisions": {}, "mentions": ["25"] }
+      "expect": {
+        "outcome": "ANSWERED",
+        "documents": [
+          "Leave_Policy.pdf"
+        ],
+        "decisions": {},
+        "mentions": [
+          "25"
+        ]
+      }
     },
     {
-      "id": "B2", "org": "globex", "category": "policy",
+      "id": "B2",
+      "org": "globex",
+      "category": "policy",
       "question": "What is the remote work policy?",
-      "expect": { "outcome": "ANSWERED", "documents": ["Remote_Work_Policy.pdf"], "decisions": { "policy_category": "GENERAL" }, "mentions": ["3 days"] }
+      "expect": {
+        "outcome": "ANSWERED",
+        "documents": [
+          "Remote_Work_Policy.pdf"
+        ],
+        "decisions": {
+          "policy_category": "GENERAL"
+        },
+        "mentions": [
+          "3 days"
+        ]
+      }
     },
     {
-      "id": "B3", "org": "globex", "category": "procedural",
+      "id": "B3",
+      "org": "globex",
+      "category": "procedural",
       "question": "How do I apply for a leave of absence?",
-      "expect": { "outcome": "ANSWERED", "documents": ["Leave_Policy.pdf"], "decisions": {}, "mentions": ["8 weeks"] }
+      "expect": {
+        "outcome": "ANSWERED",
+        "documents": [
+          "Leave_Policy.pdf"
+        ],
+        "decisions": {},
+        "mentions": [
+          "8 weeks"
+        ]
+      }
     },
     {
-      "id": "B4", "org": "globex", "category": "direct_info",
+      "id": "B4",
+      "org": "globex",
+      "category": "direct_info",
       "question": "What is the daily meal allowance when I travel for work?",
-      "expect": { "outcome": "ANSWERED", "documents": ["Expense_Policy.pdf"], "decisions": {}, "mentions": ["50"] }
+      "expect": {
+        "outcome": "ANSWERED",
+        "documents": [
+          "Expense_Policy.pdf"
+        ],
+        "decisions": {},
+        "mentions": [
+          "50"
+        ]
+      }
     },
     {
-      "id": "B5", "org": "globex", "category": "procedural",
+      "id": "B5",
+      "org": "globex",
+      "category": "procedural",
       "question": "How do I claim travel expenses, and who approves a claim of 1,500 euros?",
-      "expect": { "outcome": "ANSWERED", "documents": ["Expense_Policy.pdf"], "decisions": {}, "mentions": ["director"] }
+      "expect": {
+        "outcome": "ANSWERED",
+        "documents": [
+          "Expense_Policy.pdf"
+        ],
+        "decisions": {},
+        "mentions": [
+          "director"
+        ]
+      }
     },
     {
-      "id": "B6", "org": "globex", "category": "policy",
+      "id": "B6",
+      "org": "globex",
+      "category": "policy",
       "question": "What is the penalty for claiming expenses that were never incurred?",
-      "expect": { "outcome": "ANSWERED", "documents": ["Expense_Policy.pdf"], "decisions": { "policy_category": "DISCIPLINARY" }, "mentions": ["misconduct"] }
+      "expect": {
+        "outcome": "ANSWERED",
+        "documents": [
+          "Expense_Policy.pdf"
+        ],
+        "decisions": {
+          "policy_category": "DISCIPLINARY"
+        },
+        "mentions": [
+          "misconduct"
+        ]
+      }
     },
     {
-      "id": "B7", "org": "globex", "category": "not_in_knowledge_base",
+      "id": "B7",
+      "org": "globex",
+      "category": "not_in_knowledge_base",
       "question": "I'm a 3rd year student with a GPA of 8.2. Am I eligible for the merit scholarship?",
-      "expect": { "outcome": "NOT_IN_KNOWLEDGE_BASE", "documents": [], "decisions": {}, "mentions": [] }
+      "expect": {
+        "outcome": "NOT_IN_KNOWLEDGE_BASE",
+        "documents": [],
+        "decisions": {},
+        "mentions": []
+      }
     }
   ]
 }

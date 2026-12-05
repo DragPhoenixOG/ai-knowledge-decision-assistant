@@ -5,6 +5,9 @@ import com.assistant.config.AppProperties;
 import com.assistant.decision.DecisionOrchestrator;
 import com.assistant.decision.DecisionResult;
 import com.assistant.llm.ConversationTurn;
+import com.assistant.knowledgebase.Document;
+import com.assistant.knowledgebase.DocumentRepository;
+import com.assistant.knowledgebase.DocumentStatus;
 import com.assistant.knowledgebase.EmbeddingException;
 import com.assistant.knowledgebase.PublicDocumentLinks;
 import com.assistant.knowledgebase.RetrievalResult;
@@ -20,6 +23,7 @@ import com.assistant.tenant.AssistantService;
 import com.assistant.tenant.ResolvedAssistant;
 import jakarta.annotation.PreDestroy;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -35,6 +39,8 @@ import org.springframework.stereotype.Service;
  *   <li>token → organization (401 if unknown)</li>
  *   <li>reject an empty or oversized question (400); keep only the last few turns of the chat
  *       history the client sent along</li>
+ *   <li>small talk (a greeting, thanks, "who are you?") is answered here, with no search and
+ *       no references</li>
  *   <li>hybrid retrieval over this organization's chunks only (a follow-up question is also
  *       searched together with the earlier questions)</li>
  *   <li>LLM call #1: decomposition (question type, facts, decisions needed)</li>
@@ -70,6 +76,7 @@ public class AskPipelineService {
     private final DecisionOrchestrator decisionOrchestrator;
     private final AskAuditService audit;
     private final PublicDocumentLinks documentLinks;
+    private final DocumentRepository documents;
     private final AppProperties.Ask settings;
     private final int maxQuestionLength;
     /** Runs the early answer calls; each waits on the network, so a virtual thread apiece. */
@@ -77,13 +84,15 @@ public class AskPipelineService {
 
     public AskPipelineService(AssistantService assistantService, RetrievalService retrievalService, LlmClient llm,
                               DecisionOrchestrator decisionOrchestrator, AskAuditService audit,
-                              PublicDocumentLinks documentLinks, AppProperties props) {
+                              PublicDocumentLinks documentLinks, DocumentRepository documents,
+                              AppProperties props) {
         this.assistantService = assistantService;
         this.retrievalService = retrievalService;
         this.llm = llm;
         this.decisionOrchestrator = decisionOrchestrator;
         this.audit = audit;
         this.documentLinks = documentLinks;
+        this.documents = documents;
         this.settings = props.ask();
         this.maxQuestionLength = settings.maxQuestionLength();
         log.info("Answer call {}", settings.parallelAnswer()
@@ -176,6 +185,7 @@ public class AskPipelineService {
         private long decided;
         private long answered;
         private String answerMode = "";
+        private boolean smallTalk;
 
         private Run(ResolvedAssistant assistant, String assistantToken, String question,
                     List<ConversationTurn> history, AnswerListener listener) {
@@ -187,6 +197,11 @@ public class AskPipelineService {
         }
 
         private AskResponse execute() {
+            Optional<SmallTalk.Kind> kind = SmallTalk.classify(question);
+            if (kind.isPresent()) {
+                return smallTalk(kind.get());
+            }
+
             // 3. Retrieval over this organization's chunks only. Nothing relevant: answer
             //    "not in the knowledge base" without asking the LLM to improvise.
             RetrievalResult retrieval;
@@ -259,10 +274,18 @@ public class AskPipelineService {
             return new AskResponse(answer, Outcome.ANSWERED, references, decisions);
         }
 
+        private AskResponse smallTalk(SmallTalk.Kind kind) {
+            smallTalk = true;
+            String message = SmallTalk.reply(kind, assistant.organizationName(), topics());
+            audit.questionFinished(assistant, question, null, null, message, List.of(), QaOutcome.ANSWERED);
+            return new AskResponse(message, Outcome.ANSWERED, List.of(), List.of());
+        }
+
         private AskResponse notInKnowledgeBase() {
             String name = assistant.organizationName();
-            String message = "I couldn't find the answer to that in " + name + "'s documents. "
-                + "Try rephrasing your question, or contact " + name + " directly.";
+            String message = "Sorry, I couldn't find the answer to that in " + SmallTalk.possessive(name)
+                + " documents. " + SmallTalk.offer(name, topics()) + " You could also try rephrasing your"
+                + " question, or contact " + name + " directly.";
             audit.questionFinished(assistant, question, decomposition, decisions, message, List.of(),
                 QaOutcome.NOT_IN_KNOWLEDGE_BASE);
             // Decisions are not returned: without a grounded answer they would be unexplained.
@@ -274,6 +297,17 @@ public class AskPipelineService {
             return text == null
                 ? llm.generateAnswer(question, history, decisions, chunks)
                 : llm.streamAnswer(question, history, decisions, chunks, text::append);
+        }
+
+        /** Readable titles of the organization's ready documents, to say what can be asked. */
+        private List<String> topics() {
+            return documents.findAllByOrganizationIdOrderByUploadedAtDesc(assistant.organizationId()).stream()
+                .filter(d -> d.getStatus() == DocumentStatus.READY)
+                .map(Document::getFilename)
+                .map(Citations::title)
+                .distinct()
+                .sorted(String.CASE_INSENSITIVE_ORDER)
+                .toList();
         }
 
         private LiveAnswer liveAnswer(List<RetrievedChunk> chunks) {
@@ -290,6 +324,9 @@ public class AskPipelineService {
          * in parallel)". The answer's figure is how much longer it took once the analysis was done.
          */
         private String timings() {
+            if (smallTalk) {
+                return "small talk, answered without a search";
+            }
             if (retrieved == 0) {
                 return "stopped in retrieval";
             }

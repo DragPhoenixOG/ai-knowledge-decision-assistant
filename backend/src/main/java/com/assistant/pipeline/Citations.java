@@ -24,13 +24,11 @@ import java.util.regex.Pattern;
  * references list says which page each number stands for and where to open it.
  *
  * <p>Only pages that were retrieved for this question can become references, so a citation the
- * model invented never reaches the visitor as a source. Matching tolerates the usual variations
- * ({@code —}, {@code –} or {@code -}; "Page", "Pages" or "p.").
+ * model invented never reaches the visitor as a source. An answer that cites nothing, such as a
+ * reply saying the documents don't cover something, gets no references. Matching tolerates the
+ * usual variations ({@code —}, {@code –} or {@code -}; "Page", "Pages" or "p.").
  */
 final class Citations {
-
-    /** Used when the model cited nothing recognisable: the best-ranked pages it was given. */
-    private static final int FALLBACK_REFERENCES = 3;
 
     /** A group of markers in parentheses, e.g. "([1], [2])", which becomes "[1][2]". */
     private static final Pattern MARKER_GROUP =
@@ -51,22 +49,11 @@ final class Citations {
     }
 
     /**
+     * Also used for an answer still being written: it then lists only the pages cited so far.
+     *
      * @param link the URL that opens a page, e.g. the PDF at {@code #page=N}
      */
     static Cited cite(String answer, List<RetrievedChunk> chunks, Function<Page, String> link) {
-        return cite(answer, chunks, link, true);
-    }
-
-    /**
-     * For an answer still being written: the same markers and numbers as {@link #cite} gives the
-     * finished answer, but only the pages cited so far, and no fallback list before the first one.
-     */
-    static Cited citeSoFar(String answer, List<RetrievedChunk> chunks, Function<Page, String> link) {
-        return cite(answer, chunks, link, false);
-    }
-
-    private static Cited cite(String answer, List<RetrievedChunk> chunks, Function<Page, String> link,
-                              boolean fallback) {
         List<Page> pages = distinctPages(chunks);
         List<Match> matches = new ArrayList<>();
         for (Page page : pages) {
@@ -76,13 +63,7 @@ final class Citations {
             }
         }
         if (matches.isEmpty()) {
-            List<Reference> best = new ArrayList<>();
-            if (fallback) {
-                for (Page page : pages.subList(0, Math.min(FALLBACK_REFERENCES, pages.size()))) {
-                    best.add(reference(best.size() + 1, page, link));
-                }
-            }
-            return new Cited(answer, List.copyOf(best));
+            return new Cited(answer, List.of());
         }
 
         matches.sort(Comparator.comparingInt(Match::start).thenComparing(Comparator.comparingInt(Match::end).reversed()));
