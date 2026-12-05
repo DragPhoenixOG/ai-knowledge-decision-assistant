@@ -210,7 +210,8 @@ Step by step:
    decision, so a cancelled one is never seen.
 8. **References.** The response lists the retrieved pages the answer actually cites, numbered.
    Each citation in the text becomes a marker such as `[1]`, and each reference has a link that
-   opens the PDF at its page. A citation the model invents never becomes a reference.
+   opens that page alone, as a one-page PDF, through a signed link that expires. A citation the
+   model invents never becomes a reference.
 9. **Audit and respond.** The `qa_log` row stores the two halves separately:
    - `decomposition_json` is what the LLM produced;
    - `decisions_json` is what the rules produced.

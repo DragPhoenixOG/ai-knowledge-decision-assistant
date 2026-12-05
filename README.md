@@ -78,6 +78,7 @@ only its `VITE_*` entries. **`.env` holds live credentials and is gitignored. Ne
 | `RETRIEVAL_TOP_K`, `RETRIEVAL_MIN_SCORE` | no | Chunks per question (5) and the "no answer" threshold (0.20 with Bedrock embeddings, 0.35 with local ones); see [Retrieval](#retrieval) |
 | `ASK_HISTORY_TURNS` | no | Earlier questions and answers used to read a follow-up question (3; 0 turns memory off). See [Conversation memory](#conversation-memory) |
 | `ASK_PARALLEL_ANSWER` | no | Start the answer call together with LLM call #1 (`true`, default) or after it (`false`). See [Response time](#response-time) |
+| `CITED_PAGE_LINKS`, `CITED_PAGE_LINK_TTL` | no | Whether a reference links to its cited page (`true`) and how long a link works (`24h`). See [Document access](#document-access) |
 | `BEDROCK_LLM_EFFORT`, `BEDROCK_LLM_STRUCTURED_OUTPUT` | no | Optional reasoning effort; structured outputs for LLM call #1 (on by default) |
 | `BEDROCK_ATTEMPT_TIMEOUT`, `BEDROCK_CALL_TIMEOUT` | no | Per attempt (60 s) and per call including the retry (130 s) |
 | `STORAGE_ROOT` | no | Where uploaded PDFs are stored (default `backend/storage`) |
@@ -474,17 +475,15 @@ the question itself is written to `qa_log`. **New chat** starts over.
    Only those become `references`, so a page the model invents is never shown as a source.
 5. Each matched citation is replaced in the answer by a numbered marker, `[1]`, `[2]`, in order
    of first mention. Each reference carries its `number`, a readable `title`
-   ("Booking and Cancellation Policy") and a `url` that opens the PDF at the page
-   (`…/documents/{id}#page=2`). The widget and the assistant page show the markers as small
-   links and list the sources below the answer.
+   ("Booking and Cancellation Policy") and a `url` that opens the cited page
+   (`…/documents/{id}/pages/2?expires=…&signature=…`, see [Document access](#document-access)).
+   The widget and the assistant page show the markers as small links and list the sources
+   below the answer.
 
 Answers use light formatting: short paragraphs, `- ` bullets, and `**bold**` for key amounts,
 times and outcomes. The clients render only that subset, building elements from the text; they
 never insert the answer as HTML.
 
-The PDF link is public, through the assistant token (`GET /api/public/assistants/{token}/documents/{id}`).
-Anyone with the token, which is in the embed snippet, can read the organization's `READY`
-documents. The answers already quote them to the same visitors; rotating the token retires the links.
 
 `TestDataIntegrationTest` checks this with the real test PDFs. One distinctive phrase per page
 (18 pages) must be found in a chunk on exactly that page.
@@ -772,7 +771,32 @@ check for all 19 test questions.
 - **Generation:** 256 random bits from `SecureRandom`, base64url-encoded with an `ast_` prefix (47 characters), so a leaked token is easy to recognize and impossible to guess.
 - **Validation:** looked up in `assistants` on **every** `/api/ask` call, with no caching. Unknown, malformed and rotated tokens all get the same `401 INVALID_ASSISTANT_TOKEN`, so probing learns nothing.
 - **Rotation:** "Regenerate" in the dashboard (`POST /api/dashboard/assistant/regenerate`, behind a confirmation) replaces the token in place. The old one stops working on the next request, and the new embed code is shown.
-- **Scope:** a token is a public, read-only capability. It can only ask questions of its own organization's assistant. Bearer credentials are only read on `/api/dashboard/**`, so a token is useless there.
+- **Scope:** a token is a public, read-only capability. It can only ask questions of its own organization's assistant. Bearer credentials are only read on `/api/dashboard/**`, so a token is useless there. It can't open a document either (below).
+
+### Document access
+
+Uploaded PDFs are private. They are stored outside the web root under server-generated paths,
+and no endpoint serves a whole document to visitors. The dashboard API, behind the JWT, only
+returns document details, never file contents.
+
+The one way a visitor sees part of a document is the link behind an answer's citation:
+
+- **It opens only the cited page**, as a new one-page PDF built for the request, not the
+  document it came from.
+- **Only an answer can hand one out.** The link carries an HMAC-SHA256 signature over the
+  assistant token, document, page and expiry, with a key derived from `JWT_SECRET`. The
+  assistant token, which is public in the embed snippet, is not enough to make one. Changing
+  the page, document, token or expiry breaks the signature, and the result is the same `404`
+  as for a document that doesn't exist.
+- **It expires** after `CITED_PAGE_LINK_TTL` (24 h): `410 LINK_EXPIRED`, "ask the question
+  again". Replacing the assistant token retires every link at once (`401`).
+- **It can be switched off:** with `CITED_PAGE_LINKS=false`, references carry no link and the
+  endpoint serves nothing. The sources are still listed by name and page.
+
+So a visitor can read exactly the pages the assistant quoted to them, for a limited time. That
+is the same text the answer was grounded in.
+`AskPipelineIntegrationTest.aReferenceLinkOpensOnlyTheCitedPageAndOnlyAsSigned` and
+`PublicDocumentLinksTest` cover each rule.
 
 ### Authentication
 
@@ -811,7 +835,7 @@ Errors always use one shape: `{"error": "CODE", "message": "human-readable"}`.
 | `POST` | `/api/ask` | assistant token | `{"assistantToken","question","history"?}` → `{answer, outcome, references, decisionsUsed}`; `history` is `[{"question","answer"}]`, oldest first |
 | `POST` | `/api/ask/stream` | assistant token | The same request; the answer as server-sent events while it is written: `answer` (the text so far), then `done` (the `/api/ask` response) or `error`. See [Streaming the answer](#streaming-the-answer) |
 | `GET` | `/api/public/assistants/{token}` | assistant token | The organization's display name, for the widget and public page |
-| `GET` | `/api/public/assistants/{token}/documents/{id}` | assistant token | A cited PDF, inline (the `url` of a reference) |
+| `GET` | `/api/public/assistants/{token}/documents/{id}/pages/{page}?expires&signature` | signed link | The cited page as a one-page PDF (a reference's `url`); see [Document access](#document-access) |
 | `GET` | `/widget.js` | public | The embeddable chat widget |
 | `GET` | `/actuator/health` | public | Health check |
 

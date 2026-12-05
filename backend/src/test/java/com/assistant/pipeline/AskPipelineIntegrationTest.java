@@ -12,6 +12,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.assistant.auth.AuthDtos.AuthResponse;
 import com.assistant.auth.AuthDtos.RegisterRequest;
 import com.assistant.auth.AuthService;
+import com.assistant.config.AppProperties;
+import com.assistant.config.CitedPageProperties;
+import com.assistant.knowledgebase.DocumentStorage;
+import com.assistant.knowledgebase.PublicDocumentLinks;
 import com.assistant.llm.LlmClient;
 import com.assistant.llm.ConversationTurn;
 import com.assistant.llm.QuestionType;
@@ -27,12 +31,16 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.text.PDFTextStripper;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -71,6 +79,9 @@ class AskPipelineIntegrationTest {
     }
 
     @Autowired private MockMvc mvc;
+    @Autowired private DocumentStorage storage;
+    @Autowired private AppProperties appProperties;
+    @Autowired private CitedPageProperties citedPages;
     @Autowired private ObjectMapper json;
     @Autowired private AuthService authService;
     @Autowired private AssistantService assistantService;
@@ -123,7 +134,8 @@ class AskPipelineIntegrationTest {
             .andExpect(jsonPath("$.references[0].page").value(2))
             .andExpect(jsonPath("$.references[0].url").value(Matchers.allOf(
                 Matchers.startsWith("http://localhost:8080/api/public/assistants/" + acmeToken + "/documents/"),
-                Matchers.endsWith("#page=2"))))
+                Matchers.containsString("/pages/2?expires="),
+                Matchers.containsString("&signature="))))
             .andExpect(jsonPath("$.decisionsUsed").isEmpty());
 
         assertThat(fakeLlm.understandCalls()).isEqualTo(1);
@@ -379,26 +391,59 @@ class AskPipelineIntegrationTest {
     }
 
     @Test
-    void aReferenceLinkOpensTheCitedPdfForThatAssistantOnly() throws Exception {
+    void aReferenceLinkOpensOnlyTheCitedPageAndOnlyAsSigned() throws Exception {
         String body = ask(acmeToken, "What share of lectures must students attend?")
             .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
         String url = json.readTree(body).path("references").get(0).path("url").asText();
-        String path = url.substring("http://localhost:8080".length(), url.indexOf('#'));
+        String link = url.substring("http://localhost:8080".length());
+        UUID documentId = UUID.fromString(link.replaceAll(".*/documents/([^/]+)/pages/.*", "$1"));
 
-        byte[] pdf = mvc.perform(get(path))
+        // One page, the cited one: never the whole document.
+        byte[] pdf = mvc.perform(get(link))
             .andExpect(status().isOk())
             .andExpect(header().string(HttpHeaders.CONTENT_TYPE, "application/pdf"))
-            .andExpect(header().string(HttpHeaders.CONTENT_DISPOSITION, Matchers.startsWith("inline")))
+            .andExpect(header().string(HttpHeaders.CONTENT_DISPOSITION,
+                Matchers.allOf(Matchers.startsWith("inline"), Matchers.containsString("Attendance_Policy-page-2.pdf"))))
             .andReturn().getResponse().getContentAsByteArray();
-        assertThat(new String(pdf, 0, 5, StandardCharsets.ISO_8859_1)).isEqualTo("%PDF-");
+        byte[] original = storage.read(acmeId, documentId);
+        try (PDDocument served = Loader.loadPDF(pdf); PDDocument whole = Loader.loadPDF(original)) {
+            assertThat(whole.getNumberOfPages()).isGreaterThan(1);
+            assertThat(served.getNumberOfPages()).isEqualTo(1);
+            PDFTextStripper page2 = new PDFTextStripper();
+            page2.setStartPage(2);
+            page2.setEndPage(2);
+            assertThat(new PDFTextStripper().getText(served).strip()).isEqualTo(page2.getText(whole).strip());
+        }
 
-        // Another organization's token can't open it, and an unknown token is rejected.
+        // The signature covers the page, the document and the token: editing any of them is a 404,
+        // the same as for a document that doesn't exist. The token alone opens nothing.
         String globexToken = assistantService.getForOrganization(globex.organization().id()).token();
-        mvc.perform(get(path.replace(acmeToken, globexToken)))
-            .andExpect(status().isNotFound())
-            .andExpect(jsonPath("$.error").value("DOCUMENT_NOT_FOUND"));
-        mvc.perform(get(path.replace(acmeToken, "ast_unknown")))
-            .andExpect(status().isUnauthorized());
+        for (String edited : List.of(
+                link.replace("/pages/2?", "/pages/1?"),
+                link.replace(acmeToken, globexToken),
+                link.replace(documentId.toString(), UUID.randomUUID().toString()),
+                link.replaceAll("signature=[^&]+", "signature=forged"),
+                link.substring(0, link.indexOf('?')))) {
+            mvc.perform(get(edited))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error").value("DOCUMENT_NOT_FOUND"));
+        }
+        // The old whole-document address no longer exists.
+        mvc.perform(get(link.substring(0, link.indexOf("/pages/")))).andExpect(status().isNotFound());
+
+        // A link stops working when it expires...
+        PublicDocumentLinks lastWeek = new PublicDocumentLinks(appProperties, citedPages,
+            Clock.offset(Clock.systemUTC(), Duration.ofDays(-7)));
+        String expired = lastWeek.pageUrl(acmeToken, documentId, 2).substring("http://localhost:8080".length());
+        mvc.perform(get(expired))
+            .andExpect(status().isGone())
+            .andExpect(jsonPath("$.error").value("LINK_EXPIRED"));
+
+        // ...and when the assistant's token is replaced.
+        assistantService.regenerate(acmeId);
+        mvc.perform(get(link))
+            .andExpect(status().isUnauthorized())
+            .andExpect(jsonPath("$.error").value("INVALID_ASSISTANT_TOKEN"));
     }
 
     private void assertUsage(long asked, long answered, long unable) {
@@ -438,7 +483,7 @@ class AskPipelineIntegrationTest {
         assertThat(done.data().path("outcome").asText()).isEqualTo("ANSWERED");
         String finalAnswer = done.data().path("answer").asText();
         assertThat(finalAnswer).contains("75 percent").endsWith(" [1]").doesNotContain(".pdf");
-        assertThat(done.data().path("references").get(0).path("url").asText()).endsWith("#page=2");
+        assertThat(done.data().path("references").get(0).path("url").asText()).contains("/pages/2?expires=");
 
         List<JsonNode> updates = events.stream().filter(e -> e.name().equals("answer")).map(Event::data).toList();
         assertThat(updates).as("the answer arrived in several updates").hasSizeGreaterThan(3);

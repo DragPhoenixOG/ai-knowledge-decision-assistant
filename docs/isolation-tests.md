@@ -97,6 +97,7 @@ Isolation is also checked where each feature is built:
 | `AssistantIntegrationTest.regeneratingKillsTheOldTokenImmediatelyAndOnlyForThatOrg` | Token rotation is per organization |
 | `SchemaIntegrationTest.documentLookupIsScopedToOwningOrganization`, `chunkCannotBeFiledUnderAnotherOrganizationThanItsDocument` | Repository scoping and the composite foreign key |
 | `AskPipelineIntegrationTest.usagePageShowsOnlyTheOrganizationsOwnCountsAndQuestions` | Usage counts and recent questions |
+| `AskPipelineIntegrationTest.aReferenceLinkOpensOnlyTheCitedPageAndOnlyAsSigned` | A citation link serves only the cited page. Pointed at another page, another document or another organization's token, or with a forged or missing signature, it gets the same 404 as a missing document. It expires (410) and dies with a token rotation (401) |
 
 ## Running them
 

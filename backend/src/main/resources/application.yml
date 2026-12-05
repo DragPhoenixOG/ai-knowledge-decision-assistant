@@ -135,6 +135,13 @@ app:
     # A document still PROCESSING after this long is marked FAILED (e.g. server restarted).
     stale-processing-after: 15m
 
+  # The links behind an answer's numbered citations. Each opens only the cited page, as a one-page
+  # PDF, through a link signed for that token, document and page that stops working after
+  # link-ttl (or when the assistant token is replaced). Off: references carry no link.
+  cited-pages:
+    enabled: ${CITED_PAGE_LINKS:true}
+    link-ttl: ${CITED_PAGE_LINK_TTL:24h}
+
   ask:
     max-question-length: 1000
     # Conversation memory: the widget and the assistant page send the chat so far with each

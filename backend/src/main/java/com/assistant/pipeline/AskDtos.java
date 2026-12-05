@@ -40,7 +40,8 @@ public final class AskDtos {
      * @param document the PDF's file name
      * @param title    a readable name for it, without ".pdf" or underscores
      * @param page     1-based page number
-     * @param url      opens the PDF at that page; public, through the assistant token
+     * @param url      opens the cited page as a one-page PDF, through a signed link that expires
+     *                 ({@code PublicDocumentLinks}); null when cited-page links are off
      */
     public record Reference(int number, String document, String title, int page, String url) {
     }
